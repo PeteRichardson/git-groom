@@ -3,6 +3,7 @@ name = "git-groom"
 version = "0.1.0"
 edition = "2024"
 description = "Say what is left in a git repository, and what is safe to delete"
+license = "MIT"
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }

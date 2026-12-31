@@ -1,23 +1,112 @@
 # git-groom
 
-Say what is left in a git repository, and what is safe to delete.
-It prints the commands for the cleanup, but never runs them.
+> Say what is left in a git repository, and what is safe to delete.
+
+`git groom` tells you in words whether a branch is safe to delete. With `-a`, it
+reports on the full repository: branches, worktrees, stashes, unfinished
+operations, work that is not pushed, and remotes that do not answer.
+`git branch --merged` finds only branches whose commits are on the base branch.
+`git groom` also finds rebase merges, squash merges, and pull requests that
+GitHub merged. It prints the commands for the cleanup, but never runs them: the
+last decision stays with you.
+
+**Status:** Active development. Flags and output can change.
+
+## Contents
+
+- [Requirements](#requirements)
+- [Install](#install)
+- [Examples](#examples)
+- [Usage](#usage)
+- [When a branch is merged](#when-a-branch-is-merged)
+- [When a stash is safe](#when-a-stash-is-safe)
+- [Limits](#limits)
+- [Development](#development)
+- [License](#license)
+
+## Requirements
+
+- Rust 1.88 or later, to build it.
+- Git 2.36 or later.
+- Optional: the [GitHub CLI](https://cli.github.com) (`gh`), logged in. Without
+  it, the pull request test finds nothing, and the other tests still work.
+
+## Install
+
+In a copy of this repository:
+
+```sh
+cargo install --path .
+```
+
+This puts `git-groom` in `~/.cargo/bin`. Git finds each program in `PATH` with a
+name that starts with `git-`.
+
+<!-- 🖊 TODO: Add the `git clone` command when the repository has a public URL. -->
+
+## Examples
+
+A branch that was squash-merged:
+
+```console
+$ git groom fix-login
+✅ fix-login: all changes are on origin/main (squashed into one commit).
+To delete it:
+  git branch -D fix-login
+  git push origin --delete fix-login
+```
+
+A branch with work that is not merged:
+
+```console
+$ git groom new-search
+❌ new-search: these commits are not on origin/main:
+    5655a5e 2026-12-31  Sort the search results
+    8f563c1 2026-12-31  Add a search box
+```
+
+The full repository:
+
+```console
+$ git groom -a
+⚠️  Only on this computer:
+  new-search: 2 commits not merged, 2 not pushed, last commit 1 second ago
+  stash 0: On main: try a new title, 0 seconds ago
+
+✅ Safe to delete:
+  worktree /work/app-review (no branch, no changes)
+  fix-login (squashed into one commit)
+
+To clean up:
+  git worktree remove /work/app-review
+  git branch -D fix-login
+  git push origin --delete fix-login
+```
+
+Do the commands in the order that they have. For example, a worktree must go
+before its branch, and the stash with the highest number must go first.
+
+## Usage
 
 ```
 git groom [BRANCH]     check one branch (default: the current branch)
 git groom -a           check the full repository
   -i, --into BRANCH    compare with BRANCH, not with origin's default branch
   -n, --no-fetch       do not contact the remotes with git first
+  -V, --version        print the version
 ```
 
 Use `-h` for help: `git groom --help` looks for a man page.
 
-Exit status for one branch: 0 safe to delete, 1 not safe, 2 error.
+| Exit status | One branch     | `-a`                   |
+|-------------|----------------|------------------------|
+| 0           | safe to delete | the report is complete |
+| 1           | not safe       | not used               |
+| 2           | error          | error                  |
 
-## Install
-
-`cargo install --path .` puts `git-groom` in `~/.cargo/bin`. Git finds each
-program in `PATH` with a name that starts with `git-`.
+The base branch is origin's default branch. If git does not know it, the base is
+the first of these that exists: `origin/main`, `origin/master`, `main`, `master`.
+The tool never offers to delete the base branch or the default branch.
 
 ## When a branch is merged
 
@@ -41,6 +130,25 @@ different, the stash stays.
 
 - `git worktree remove` also deletes ignored files, for example `.env`.
   This tool does not look for them.
+- It starts with `git fetch --prune origin`, which updates the `origin/*`
+  branches in your repository. Use `--no-fetch` to prevent this.
 - To compare squash merges and stashes, it writes loose commits that are on no
   branch. Git removes them later.
 - With `--no-fetch`, it still asks `gh` for merged PRs.
+- It looks for merged remote branches only on `origin`. For the other remotes, it
+  only tests that they answer in 10 seconds.
+- It reads a maximum of 1000 merged PRs from `gh`.
+
+## Development
+
+```sh
+cargo test
+cargo clippy
+```
+
+The tests in `tests/cli.rs` run the real program in temporary repositories, with
+a fake `gh`. They need a Unix system.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
