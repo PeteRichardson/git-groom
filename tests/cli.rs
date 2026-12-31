@@ -1,0 +1,596 @@
+//! Runs the real program in throwaway repositories.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use tempfile::TempDir;
+
+/// A clone in `work`, with `main` pushed to the bare repository `origin.git`.
+struct Repo {
+    _temp: TempDir,
+    root: PathBuf,
+}
+
+struct Answer {
+    text: String,
+    errors: String,
+    status: i32,
+}
+
+impl Answer {
+    #[track_caller]
+    fn has(&self, part: &str) -> &Self {
+        assert!(self.text.contains(part), "no {part:?} in:\n{}", self.text);
+        self
+    }
+
+    #[track_caller]
+    fn lacks(&self, part: &str) -> &Self {
+        assert!(!self.text.contains(part), "{part:?} in:\n{}", self.text);
+        self
+    }
+
+    /// The lines under a title.
+    fn section(&self, title: &str) -> Vec<&str> {
+        let lines = self.text.lines().skip_while(|line| !line.contains(title));
+        lines
+            .skip(1)
+            .take_while(|line| !line.is_empty())
+            .map(str::trim)
+            .collect()
+    }
+}
+
+impl Repo {
+    fn new() -> Repo {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let repo = Repo { _temp: temp, root };
+        fs::create_dir(repo.root.join("bin")).unwrap();
+        repo.gh("exit 1");
+        repo.git_in(&repo.root, "init -q --bare -b main origin.git");
+        repo.git_in(&repo.root, "clone -q origin.git work");
+        repo.git("switch -qc main");
+        repo.commit("base", "base");
+        repo.git("push -qu origin main");
+        repo.git("remote set-head origin main");
+        repo
+    }
+
+    /// Make a fake `gh` from a line of shell.
+    fn gh(&self, script: &str) {
+        let path = self.root.join("bin/gh");
+        fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn work(&self) -> PathBuf {
+        self.root.join("work")
+    }
+
+    fn command(&self, program: &str, dir: &Path) -> Command {
+        let mut command = Command::new(program);
+        let path = std::env::var("PATH").unwrap();
+        command
+            .current_dir(dir)
+            .env(
+                "PATH",
+                format!("{}:{path}", self.root.join("bin").display()),
+            )
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null");
+        for role in ["AUTHOR", "COMMITTER"] {
+            command.env(format!("GIT_{role}_NAME"), "Test");
+            command.env(format!("GIT_{role}_EMAIL"), "test@localhost");
+        }
+        command
+    }
+
+    fn try_git(&self, dir: &Path, args: &str) -> Output {
+        let args = args.split(' ');
+        self.command("git", dir).args(args).output().unwrap()
+    }
+
+    #[track_caller]
+    fn git_in(&self, dir: &Path, args: &str) -> String {
+        let out = self.try_git(dir, args);
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "git {args}: {errors}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[track_caller]
+    fn git(&self, args: &str) -> String {
+        self.git_in(&self.work(), args)
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        fs::write(self.work().join(file), text).unwrap();
+    }
+
+    /// Commit a new line in a file, with that line as the subject.
+    #[track_caller]
+    fn commit(&self, file: &str, line: &str) {
+        let old = fs::read_to_string(self.work().join(file)).unwrap_or_default();
+        self.write(file, &format!("{old}{line}\n"));
+        self.git("add .");
+        self.git(&format!("commit -qm {line}"));
+    }
+
+    /// Make a branch with two commits, and go back to main.
+    fn branch(&self, name: &str) {
+        self.git(&format!("switch -qc {name} main"));
+        self.commit(name, "one");
+        self.commit(name, "two");
+        self.git("switch -q main");
+    }
+
+    /// Put a branch on main as GitHub's "rebase and merge" does.
+    fn rebase_merge(&self, name: &str) {
+        self.commit("other", &format!("before-{name}"));
+        self.git(&format!("cherry-pick {name}~1 {name}"));
+        self.git("push -q");
+    }
+
+    fn groom_in(&self, dir: &Path, args: &str) -> Answer {
+        let out = self
+            .command(env!("CARGO_BIN_EXE_git-groom"), dir)
+            .args(args.split_whitespace())
+            .output()
+            .unwrap();
+        Answer {
+            text: String::from_utf8(out.stdout).unwrap(),
+            errors: String::from_utf8(out.stderr).unwrap(),
+            status: out.status.code().unwrap(),
+        }
+    }
+
+    fn groom(&self, args: &str) -> Answer {
+        self.groom_in(&self.work(), args)
+    }
+
+    /// Run the commands that the program suggests, as a user would.
+    #[track_caller]
+    fn clean_up(&self, dir: &Path, answer: &Answer) {
+        let mut commands = answer.section("To clean up:");
+        commands.extend(answer.section("To delete it:"));
+        assert!(!commands.is_empty(), "no commands in:\n{}", answer.text);
+        let script = format!("set -e\n{}", commands.join("\n"));
+        let out = self
+            .command("sh", dir)
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{script}\n{errors}");
+    }
+}
+
+// One branch
+
+#[test]
+fn a_rebase_merged_branch_is_safe() {
+    let repo = Repo::new();
+    repo.branch("topic");
+    repo.rebase_merge("topic");
+    let answer = repo.groom("topic");
+    assert_eq!(answer.status, 0);
+    answer.has("✅ topic: all changes are on origin/main (same changes, new commit IDs)");
+    assert_eq!(answer.section("To delete it:"), ["git branch -D topic"]);
+}
+
+#[test]
+fn a_squash_merged_branch_is_safe() {
+    let repo = Repo::new();
+    repo.branch("topic");
+    repo.git("merge -q --squash topic");
+    repo.git("commit -qm squash");
+    repo.git("push -q");
+    let answer = repo.groom("topic");
+    assert_eq!(answer.status, 0);
+    answer.has("squashed into one commit");
+}
+
+#[test]
+fn a_branch_with_a_merge_commit_is_safe_after_a_normal_merge() {
+    let repo = Repo::new();
+    repo.branch("topic");
+    repo.git("merge -q --no-ff -m merge topic");
+    repo.git("push -q");
+    let answer = repo.groom("topic");
+    assert_eq!(answer.status, 0);
+    answer.has("every commit is there");
+}
+
+#[test]
+fn an_unmerged_branch_lists_its_commits() {
+    let repo = Repo::new();
+    repo.branch("topic");
+    let answer = repo.groom("topic");
+    assert_eq!(answer.status, 1);
+    answer.has("❌ topic: these commits are not on origin/main:");
+    answer.has("  one\n").has("  two\n").lacks("branch -D");
+}
+
+#[test]
+fn a_merged_but_not_pushed_branch_is_not_safe() {
+    let repo = Repo::new();
+    repo.branch("topic");
+    repo.git("merge -q topic");
+    assert_eq!(repo.groom("topic").status, 1);
+}
+
+#[test]
+fn a_change_inside_a_merge_commit_is_not_missed() {
+    let repo = Repo::new();
+    repo.git("switch -qc topic");
+    repo.commit("topic", "one");
+    repo.git("switch -q main");
+    repo.commit("other", "other");
+    repo.git("switch -q topic");
+    repo.git("merge -q -m merge main");
+    repo.write("base", "a hidden change\n");
+    repo.git("commit -qa --amend --no-edit");
+    repo.git("switch -q main");
+    repo.git("cherry-pick topic^1");
+    repo.git("push -q");
+    let answer = repo.groom("topic");
+    assert_eq!(answer.status, 1);
+    answer.has("  merge\n");
+}
+
+#[test]
+fn the_current_branch_is_the_default() {
+    let repo = Repo::new();
+    repo.branch("topic");
+    repo.rebase_merge("topic");
+    repo.git("push -q origin topic");
+    repo.git("switch -q topic");
+    let answer = repo.groom("");
+    assert_eq!(answer.status, 0);
+    let switch = format!("git -C {} switch main", repo.work().display());
+    assert_eq!(
+        answer.section("To delete it:"),
+        [
+            switch.as_str(),
+            "git branch -D topic",
+            "git push origin --delete topic"
+        ]
+    );
+    repo.clean_up(&repo.work(), &answer);
+    assert_eq!(repo.git("branch --all --list *topic"), "");
+}
+
+#[test]
+fn a_merged_pr_is_proof_only_for_its_commits_and_target() {
+    let repo = Repo::new();
+    repo.branch("topic");
+    let head = repo.git("rev-parse topic");
+    repo.gh(&format!("printf 'topic\\t{head}\\t7\\tmain\\n'"));
+    let answer = repo.groom("topic");
+    assert_eq!(answer.status, 0);
+    answer.has("PR #7 is merged");
+
+    repo.gh(&format!("printf 'topic\\t{head}\\t7\\tgoal\\n'"));
+    let answer = repo.groom("topic");
+    assert_eq!(answer.status, 1);
+    answer.has("Note: PR #7 was merged into goal, not main.");
+
+    // A commit after the merge.
+    repo.gh(&format!("printf 'topic\\t{head}\\t7\\tmain\\n'"));
+    repo.git("switch -q topic");
+    repo.commit("topic", "late");
+    assert_eq!(repo.groom("topic").status, 1);
+}
+
+#[test]
+fn into_compares_with_another_branch_and_still_protects_main() {
+    let repo = Repo::new();
+    repo.branch("goal");
+    repo.git("push -q origin goal");
+    repo.git("branch topic goal");
+    assert_eq!(repo.groom("topic").status, 1);
+    assert_eq!(repo.groom("topic --into origin/goal").status, 0);
+    let answer = repo.groom("-a --into origin/goal");
+    answer.has("git branch -D topic");
+    answer.lacks("-D main").lacks("-D goal").lacks("--delete");
+}
+
+#[test]
+fn errors_have_status_2() {
+    let repo = Repo::new();
+    let answer = repo.groom("nope");
+    assert_eq!(answer.status, 2);
+    assert!(answer.errors.contains("no local branch nope"));
+    assert_eq!(repo.groom("--into nope").status, 2);
+    let answer = repo.groom_in(&repo.root, "");
+    assert_eq!(answer.status, 2);
+    assert!(answer.errors.contains("not in a git repository"));
+}
+
+// The full repository
+
+#[test]
+fn a_clean_repository_has_nothing_to_clean_up() {
+    let answer = Repo::new().groom("-a");
+    assert_eq!(answer.text, "Nothing to clean up.\n");
+    assert_eq!(answer.status, 0);
+}
+
+#[test]
+fn the_suggested_commands_work_and_keep_other_work() {
+    let repo = Repo::new();
+    repo.branch("done");
+    repo.branch("open");
+    repo.rebase_merge("done");
+    repo.git("push -q origin done done:remote-only");
+    repo.git("worktree add -q ../tree done");
+    let tree = repo.root.join("tree");
+    let answer = repo.groom_in(&tree, "-a");
+    answer.has("origin/remote-only, no local branch");
+    // From inside the worktree that goes away.
+    repo.clean_up(&tree, &answer);
+    assert!(!tree.exists());
+    let left = repo.git("branch --all --format=%(refname:lstrip=1)");
+    let expected = "heads/main\nheads/open\nremotes/origin/HEAD\nremotes/origin/main";
+    assert_eq!(left, expected);
+}
+
+#[test]
+fn work_that_is_only_here_is_first() {
+    let repo = Repo::new();
+    repo.branch("local");
+    repo.branch("pushed");
+    repo.git("push -q origin pushed");
+    repo.commit("base", "ahead");
+    repo.write("new", "x");
+    let answer = repo.groom("-a");
+    let here = answer.section("Only on this computer:").join("\n");
+    assert!(here.contains("work: 1 file not committed"), "{here}");
+    assert!(here.contains("main: 1 commit not pushed"), "{here}");
+    assert!(
+        here.contains("local: 2 commits not merged, 2 not pushed"),
+        "{here}"
+    );
+    assert!(!here.contains("pushed: 2"), "{here}");
+    let keep = answer.section("Keep:").join("\n");
+    assert!(
+        keep.contains("pushed: 2 commits not merged, last"),
+        "{keep}"
+    );
+}
+
+#[test]
+fn a_repository_without_a_remote_has_a_warning() {
+    let repo = Repo::new();
+    repo.git("remote remove origin");
+    let answer = repo.groom("-a");
+    let here = answer.section("Only on this computer:");
+    assert_eq!(here, ["every commit: this repository has no remote"]);
+}
+
+#[test]
+fn a_merged_branch_with_a_dirty_worktree_stays() {
+    let repo = Repo::new();
+    repo.branch("done");
+    repo.rebase_merge("done");
+    repo.git("worktree add -q ../tree done");
+    // This setting hides new files from a plain `git status`.
+    repo.git("config status.showUntrackedFiles no");
+    fs::write(repo.root.join("tree/new"), "x").unwrap();
+    let answer = repo.groom("-a");
+    answer.has("done: merged, but 1 file not committed");
+    answer.has("Nothing to clean up.");
+    assert_eq!(repo.groom("done").status, 1);
+}
+
+#[test]
+fn an_empty_branch_has_its_own_label() {
+    let repo = Repo::new();
+    repo.git("branch idea");
+    repo.branch("done");
+    repo.git("merge -q done");
+    repo.git("push -q");
+    let answer = repo.groom("-a");
+    answer.has("idea (empty branch, made ");
+    answer.has("done (every commit is there)");
+}
+
+#[test]
+fn a_copy_of_a_remote_branch_is_not_called_empty() {
+    let repo = Repo::new();
+    repo.branch("done");
+    repo.git("push -q origin done");
+    repo.git("branch -D done");
+    repo.git("merge -q origin/done");
+    repo.git("push -q");
+    repo.git("branch done origin/done");
+    repo.groom("-a").has("done (every commit is there)");
+}
+
+#[test]
+fn a_branch_in_an_unfinished_rebase_stays() {
+    let repo = Repo::new();
+    repo.git("switch -qc topic");
+    repo.commit("base", "mine");
+    repo.git("switch -q main");
+    repo.commit("base", "theirs");
+    repo.git("push -q");
+    repo.git("switch -q topic");
+    assert!(!repo.try_git(&repo.work(), "rebase main").status.success());
+    let head = repo.git("rev-parse topic");
+    repo.gh(&format!("printf 'topic\\t{head}\\t7\\tmain\\n'"));
+    let answer = repo.groom("-a");
+    answer.has("rebase of topic in ");
+    answer.has("topic: merged, but a rebase is not finished");
+    answer.lacks("branch -D");
+}
+
+#[test]
+fn an_unfinished_merge_cherry_pick_revert_and_bisect_show() {
+    let repo = Repo::new();
+    repo.git("switch -qc topic");
+    repo.commit("base", "mine");
+    repo.git("switch -q main");
+    repo.commit("base", "theirs");
+    for (start, name, abort) in [
+        ("merge topic", "merge of main", "merge --abort"),
+        (
+            "cherry-pick topic",
+            "cherry-pick of main",
+            "cherry-pick --abort",
+        ),
+        ("revert main~1", "revert of main", "revert --abort"),
+        ("bisect start main main~1", "bisect of main", "bisect reset"),
+    ] {
+        repo.try_git(&repo.work(), start);
+        let answer = repo.groom("-a -n");
+        let found = answer.section("Not finished:");
+        assert!(found.len() == 1 && found[0].starts_with(name), "{found:?}");
+        repo.git(abort);
+    }
+    repo.groom("-a -n").lacks("Not finished:");
+}
+
+#[test]
+fn a_missing_worktree_is_pruned_before_its_branch() {
+    let repo = Repo::new();
+    repo.branch("done");
+    repo.rebase_merge("done");
+    repo.git("worktree add -q ../tree done");
+    fs::remove_dir_all(repo.root.join("tree")).unwrap();
+    let answer = repo.groom("-a");
+    answer.has("(its folder is missing)");
+    assert_eq!(
+        answer.section("To clean up:"),
+        ["git worktree prune", "git branch -D done"]
+    );
+    repo.clean_up(&repo.work(), &answer);
+}
+
+#[test]
+fn a_missing_worktree_with_lost_commits_is_not_pruned() {
+    let repo = Repo::new();
+    repo.branch("done");
+    repo.git("worktree add -q --detach ../tree done");
+    repo.git("branch -D done");
+    fs::remove_dir_all(repo.root.join("tree")).unwrap();
+    let answer = repo.groom("-a");
+    answer.has("tree: commits that are on no branch (");
+    answer.lacks("prune");
+}
+
+#[test]
+fn a_detached_worktree_is_safe_only_if_its_commits_are_elsewhere() {
+    let repo = Repo::new();
+    repo.git("worktree add -q --detach ../tree main");
+    let answer = repo.groom("-a");
+    answer
+        .has("tree (no branch, no changes)")
+        .has("git worktree remove ");
+
+    let tree = repo.root.join("tree");
+    fs::write(tree.join("new"), "x").unwrap();
+    repo.git_in(&tree, "add .");
+    repo.git_in(&tree, "commit -qm lost");
+    let answer = repo.groom("-a");
+    answer.has("tree: commits that are on no branch (");
+    answer.has("Nothing to clean up.");
+}
+
+#[test]
+fn a_locked_worktree_stays() {
+    let repo = Repo::new();
+    repo.git("worktree add -q -b idea ../tree");
+    repo.git("worktree lock ../tree");
+    let answer = repo.groom("-a");
+    answer.has("idea: merged, but it is locked");
+    answer.has("Nothing to clean up.");
+}
+
+#[test]
+fn a_stash_is_safe_only_if_its_changes_are_on_main() {
+    let repo = Repo::new();
+    // Highest number: committed later, and main then changed again.
+    repo.write("base", "base\nfix\n");
+    repo.git("stash push -q -m applied");
+    repo.commit("base", "fix");
+    repo.commit("base", "more");
+    // A change that is nowhere else, from a branch that is gone.
+    repo.git("switch -qc gone");
+    repo.write("base", "only here\n");
+    repo.git("stash push -q -m precious");
+    repo.git("switch -q main");
+    repo.git("branch -D gone");
+    // A new file that is now on main, as part of a larger commit.
+    repo.write("new", "text\n");
+    repo.git("stash push -q -u -m untracked");
+    repo.write("new", "text\n");
+    repo.write("another", "text\n");
+    repo.git("add .");
+    repo.git("commit -qm both");
+    // A new file that is not on main.
+    repo.write("secret", "text\n");
+    repo.git("stash push -q -u -m new-file");
+    repo.git("push -q");
+
+    // The current folder must not change the answer.
+    let sub = repo.work().join("sub");
+    fs::create_dir(&sub).unwrap();
+    let answer = repo.groom_in(&sub, "-a");
+    let commands = answer.section("To clean up:");
+    assert_eq!(
+        commands,
+        ["git stash drop 3", "git stash drop 1"],
+        "{}",
+        answer.text
+    );
+    let here = answer.section("Only on this computer:").join("\n");
+    assert!(here.contains("On gone: precious"), "{here}");
+    assert!(here.contains("its branch is gone"), "{here}");
+    assert!(here.contains("On main: new-file"), "{here}");
+    repo.clean_up(&repo.work(), &answer);
+    let left = repo.git("stash list --format=%gs");
+    assert_eq!(left, "On main: new-file\nOn gone: precious");
+}
+
+#[test]
+fn a_stash_with_a_different_staged_version_stays() {
+    let repo = Repo::new();
+    repo.write("base", "staged only\n");
+    repo.git("add base");
+    repo.write("base", "base\nfix\n");
+    repo.git("stash push -q");
+    repo.commit("base", "fix");
+    repo.git("push -q");
+    repo.groom("-a").lacks("stash drop");
+}
+
+#[test]
+fn a_dead_remote_shows_but_is_never_removed() {
+    let repo = Repo::new();
+    repo.git("remote add old ../no-such-repo");
+    repo.git("remote add good ../origin.git");
+    let answer = repo.groom("-a");
+    let dead = answer.section("Cannot reach these remotes:");
+    assert!(dead.len() == 1 && dead[0].starts_with("old: "), "{dead:?}");
+    answer.has("Nothing to clean up.");
+    repo.groom("-a --no-fetch").lacks("Cannot reach");
+}
+
+#[test]
+fn it_changes_nothing() {
+    let repo = Repo::new();
+    repo.branch("done");
+    repo.rebase_merge("done");
+    repo.branch("open");
+    repo.write("base", "changed\n");
+    repo.git("stash push -q");
+    let state = || repo.git("for-each-ref") + &repo.git("status --porcelain --branch");
+    let before = state();
+    repo.groom("-a");
+    repo.groom("done");
+    assert_eq!(state(), before);
+}
