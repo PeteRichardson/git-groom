@@ -17,6 +17,8 @@ pub struct Plan<'a> {
     prune: bool,
     /// Whether we are in a worktree that goes away.
     go_to_main: bool,
+    /// The ignored files that go away with each worktree.
+    pub ignored: Vec<String>,
     commands: Vec<String>,
 }
 
@@ -33,6 +35,7 @@ impl<'a> Plan<'a> {
             can_prune,
             prune: false,
             go_to_main: false,
+            ignored: Vec::new(),
             commands: Vec::new(),
         })
     }
@@ -54,7 +57,7 @@ impl<'a> Plan<'a> {
     /// Delete a merged local branch, and its remote branch if that is merged.
     pub fn delete_branch(&mut self, branch: &str) -> Result<()> {
         if let Some(tree) = self.tree_of(branch) {
-            self.leave_worktree(tree);
+            self.leave_worktree(tree)?;
         }
         self.add(&["branch", "-D", branch]);
         let remote = format!("refs/remotes/origin/{branch}");
@@ -75,7 +78,7 @@ impl<'a> Plan<'a> {
     }
 
     /// Remove a worktree, or switch the main one to the base branch.
-    pub fn leave_worktree(&mut self, tree: &Worktree) {
+    pub fn leave_worktree(&mut self, tree: &Worktree) -> Result<()> {
         let path = tree.path.to_string_lossy();
         if tree.missing {
             self.prune = true;
@@ -89,8 +92,12 @@ impl<'a> Plan<'a> {
             }
         } else {
             self.go_to_main |= is_inside(&tree.path);
+            if let Some(ignored) = tree.ignored()? {
+                self.ignored.push(format!("{path}: {ignored}"));
+            }
             self.add(&["worktree", "remove", &path]);
         }
+        Ok(())
     }
 
     fn add(&mut self, args: &[&str]) {

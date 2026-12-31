@@ -126,8 +126,9 @@ different, the stash stays.
 
 ## Limits
 
-- `git worktree remove` also deletes ignored files, for example `.env`.
-  This tool does not look for them.
+- `git worktree remove` also deletes ignored files, for example `.env`. The
+  report names a maximum of five for each worktree, and counts the others. The
+  exit status does not change.
 - It starts with `git fetch --prune origin`, which updates the `origin/*`
   branches in your repository. Use `--no-fetch` to prevent this.
 - To compare squash merges and stashes, it writes loose commits that are on no
