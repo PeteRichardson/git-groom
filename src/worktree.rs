@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 use crate::git::{Git, Result};
 use crate::text::count;
 
+/// How many ignored files we name for each worktree.
+const MAX_IGNORED: usize = 5;
+
 /// A git operation that somebody started and did not finish.
 pub struct Operation {
     pub name: &'static str,
@@ -76,6 +79,29 @@ impl Worktree {
             return Some("it is locked".to_string());
         }
         self.changes()
+    }
+
+    /// The ignored files and folders, in words. `git worktree remove` deletes
+    /// them and does not ask.
+    pub fn ignored(&self) -> Result<Option<String>> {
+        // The last option wins over a config that hides these files.
+        let status = Git::at(&self.path).run(&[
+            "status",
+            "--porcelain",
+            "--ignored",
+            "--untracked-files=normal",
+        ])?;
+        let names = status.lines().filter_map(|line| line.strip_prefix("!! "));
+        // Folders are usually build output, so a cut list shows the files first.
+        let (folders, mut names): (Vec<_>, Vec<_>) = names.partition(|name| name.ends_with('/'));
+        names.extend(folders);
+        let hidden = names.len().saturating_sub(MAX_IGNORED);
+        names.truncate(MAX_IGNORED);
+        let mut text = names.join(", ");
+        if hidden > 0 {
+            text += &format!(", and {hidden} more");
+        }
+        Ok((!text.is_empty()).then_some(text))
     }
 
     /// What is not committed, in words.

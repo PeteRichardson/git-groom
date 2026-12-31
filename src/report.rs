@@ -10,6 +10,8 @@ use crate::stash::Stash;
 use crate::text::count;
 use crate::worktree::Worktree;
 
+const IGNORED: &str = "⚠️  These commands also delete ignored files:";
+
 /// Report on one branch. True if it is safe to delete.
 pub fn branch(git: &Git, checker: &Checker, name: &str) -> Result<bool> {
     let reference = format!("refs/heads/{name}");
@@ -42,6 +44,7 @@ pub fn branch(git: &Git, checker: &Checker, name: &str) -> Result<bool> {
         return Ok(false);
     }
     plan.delete_branch(name)?;
+    section(IGNORED, &plan.ignored);
     section("To delete it:", &plan.commands());
     Ok(true)
 }
@@ -72,7 +75,7 @@ pub fn repository(git: &Git, checker: &Checker, dead: &[String]) -> Result<()> {
         if tree.missing && !tree.locked {
             if plan.can_prune {
                 safe.push(format!("worktree {path} (its folder is missing)"));
-                plan.leave_worktree(tree);
+                plan.leave_worktree(tree)?;
             } else {
                 keep.push(format!("worktree {path}: its folder is missing"));
             }
@@ -81,7 +84,7 @@ pub fn repository(git: &Git, checker: &Checker, dead: &[String]) -> Result<()> {
                 Some(reason) => keep.push(format!("worktree {path}: {reason}")),
                 None => {
                     safe.push(format!("worktree {path} (no branch, no changes)"));
-                    plan.leave_worktree(tree);
+                    plan.leave_worktree(tree)?;
                 }
             }
         }
@@ -172,6 +175,7 @@ pub fn repository(git: &Git, checker: &Checker, dead: &[String]) -> Result<()> {
     section("⚠️  Cannot reach these remotes:", &dead);
     section("Keep:", &keep);
     section("✅ Safe to delete:", &safe);
+    section(IGNORED, &plan.ignored);
     let commands = plan.commands();
     if commands.is_empty() {
         println!("Nothing to clean up.");

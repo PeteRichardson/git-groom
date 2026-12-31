@@ -7,6 +7,8 @@ use std::process::{Command, Output};
 
 use tempfile::TempDir;
 
+const IGNORED: &str = "These commands also delete ignored files:";
+
 /// A clone in `work`, with `main` pushed to the bare repository `origin.git`.
 struct Repo {
     _temp: TempDir,
@@ -498,6 +500,60 @@ fn a_detached_worktree_is_safe_only_if_its_commits_are_elsewhere() {
     let answer = repo.groom("-a");
     answer.has("tree: commits that are on no branch (");
     answer.has("Nothing to clean up.");
+}
+
+#[test]
+fn ignored_files_in_a_worktree_have_a_warning() {
+    let repo = Repo::new();
+    repo.commit(".gitignore", ".env");
+    repo.git("push -q");
+    repo.git("worktree add -q --detach ../tree main");
+    repo.groom("-a").has("git worktree remove ").lacks(IGNORED);
+
+    let tree = repo.root.join("tree");
+    fs::write(tree.join(".env"), "x").unwrap();
+    let answer = repo.groom("-a");
+    answer.has("git worktree remove ");
+    assert_eq!(
+        answer.section(IGNORED),
+        [format!("{}: .env", tree.display())]
+    );
+}
+
+#[test]
+fn a_merged_branch_with_ignored_files_is_safe_with_a_warning() {
+    let repo = Repo::new();
+    repo.commit(".gitignore", ".env");
+    repo.git("push -q");
+    repo.git("worktree add -q -b done ../tree");
+    fs::write(repo.root.join("tree/.env"), "x").unwrap();
+    // This setting hides ignored files too.
+    repo.git("config status.showUntrackedFiles no");
+    let answer = repo.groom("done");
+    assert_eq!(answer.status, 0);
+    let ignored = answer.section(IGNORED);
+    assert!(ignored.len() == 1 && ignored[0].ends_with("/tree: .env"));
+    assert_eq!(answer.section("To delete it:").len(), 2);
+}
+
+#[test]
+fn a_long_list_of_ignored_files_is_cut_and_shows_files_first() {
+    let repo = Repo::new();
+    repo.commit(".gitignore", "x*");
+    repo.git("push -q");
+    repo.git("worktree add -q --detach ../tree main");
+    let tree = repo.root.join("tree");
+    for folder in ["x1", "x2", "x3", "x4", "x5", "x6"] {
+        fs::create_dir(tree.join(folder)).unwrap();
+        fs::write(tree.join(folder).join("built"), "x").unwrap();
+    }
+    fs::write(tree.join("xsecret"), "x").unwrap();
+    let answer = repo.groom("-a");
+    let ignored = answer.section(IGNORED);
+    assert!(
+        ignored[0].ends_with("/tree: xsecret, x1/, x2/, x3/, x4/, and 2 more"),
+        "{ignored:?}"
+    );
 }
 
 #[test]
