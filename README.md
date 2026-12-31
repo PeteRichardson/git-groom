@@ -33,16 +33,14 @@ last decision stays with you.
 
 ## Install
 
-In a copy of this repository:
-
 ```sh
+git clone https://github.com/PeteRichardson/git-groom.git
+cd git-groom
 cargo install --path .
 ```
 
 This puts `git-groom` in `~/.cargo/bin`. Git finds each program in `PATH` with a
 name that starts with `git-`.
-
-<!-- 🖊 TODO: Add the `git clone` command when the repository has a public URL. -->
 
 ## Examples
 
