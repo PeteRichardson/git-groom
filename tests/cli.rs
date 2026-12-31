@@ -68,6 +68,33 @@ impl Repo {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    /// Make a fake `gh` that knows these PRs: state, branch, last commit,
+    /// number, base. It obeys `--state` and `--head`, as the real one does.
+    fn prs(&self, prs: &[(&str, &str, &str, u32, &str)]) {
+        let lines = prs.iter().map(|(state, branch, head, number, base)| {
+            format!("{branch}\t{head}\t{number}\t{base}\t{state}\tfalse\n")
+        });
+        fs::write(self.root.join("prs"), lines.collect::<String>()).unwrap();
+        self.gh(&format!(
+            r#"while [ $# -gt 0 ]; do
+                case $1 in --state) state=$2 ;; --head) head=$2 ;; esac
+                shift
+            done
+            awk -F '\t' -v state="$state" -v head="$head" '
+                (head == "" || head == $1) &&
+                (tolower($5) == state || state == "closed" && $5 == "MERGED")
+            ' '{}'"#,
+            self.root.join("prs").display()
+        ));
+    }
+
+    /// Change the PRs of the fake `gh` into PRs from a fork.
+    fn move_prs_to_a_fork(&self) {
+        let path = self.root.join("prs");
+        let prs = fs::read_to_string(&path).unwrap();
+        fs::write(path, prs.replace("false", "true")).unwrap();
+    }
+
     fn work(&self) -> PathBuf {
         self.root.join("work")
     }
@@ -270,21 +297,114 @@ fn a_merged_pr_is_proof_only_for_its_commits_and_target() {
     let repo = Repo::new();
     repo.branch("topic");
     let head = repo.git("rev-parse topic");
-    repo.gh(&format!("printf 'topic\\t{head}\\t7\\tmain\\n'"));
+    repo.prs(&[("MERGED", "topic", &head, 7, "main")]);
     let answer = repo.groom("topic");
     assert_eq!(answer.status, 0);
     answer.has("PR #7 is merged");
 
-    repo.gh(&format!("printf 'topic\\t{head}\\t7\\tgoal\\n'"));
+    repo.prs(&[("MERGED", "topic", &head, 7, "goal")]);
     let answer = repo.groom("topic");
     assert_eq!(answer.status, 1);
     answer.has("Note: PR #7 was merged into goal, not main.");
 
     // A commit after the merge.
-    repo.gh(&format!("printf 'topic\\t{head}\\t7\\tmain\\n'"));
+    repo.prs(&[("MERGED", "topic", &head, 7, "main")]);
     repo.git("switch -q topic");
     repo.commit("topic", "late");
     assert_eq!(repo.groom("topic").status, 1);
+}
+
+#[test]
+fn a_remote_branch_that_an_open_pr_uses_stays() {
+    let repo = Repo::new();
+    repo.branch("topic");
+    repo.git("push -q origin topic");
+    repo.rebase_merge("topic");
+    let head = repo.git("rev-parse topic");
+    // The base of a PR, and then the head of one.
+    for (branch, base) in [("next", "topic"), ("topic", "goal")] {
+        repo.prs(&[("OPEN", branch, &head, 8, base)]);
+        let answer = repo.groom("topic");
+        assert_eq!(answer.status, 0);
+        assert_eq!(answer.section("To delete it:"), ["git branch -D topic"]);
+        assert_eq!(
+            answer.section("Keep:"),
+            ["origin/topic: PR #8 is open and uses it"]
+        );
+        let answer = repo.groom("-a");
+        assert_eq!(answer.section("To clean up:"), ["git branch -D topic"]);
+        assert_eq!(
+            answer.section("Keep:"),
+            ["origin/topic: PR #8 is open and uses it"]
+        );
+    }
+    repo.git("branch -qD topic");
+    let answer = repo.groom("-a");
+    answer.has("origin/topic: PR #8 is open and uses it");
+    answer.lacks("no local branch").has("Nothing to clean up.");
+
+    repo.prs(&[("CLOSED", "topic", &head, 8, "goal")]);
+    repo.groom("-a").has("git push origin --delete topic");
+}
+
+#[test]
+fn an_unmerged_branch_shows_the_state_of_its_pr() {
+    let repo = Repo::new();
+    repo.branch("topic");
+    repo.git("push -q origin topic");
+    let head = repo.git("rev-parse topic");
+    repo.prs(&[
+        ("CLOSED", "topic", &head, 7, "main"),
+        ("OPEN", "topic", &head, 8, "main"),
+    ]);
+    let answer = repo.groom("topic");
+    assert_eq!(answer.status, 1);
+    answer.has("Note: PR #8 is open.");
+    repo.groom("-a")
+        .has("topic: 2 commits not merged, last commit ")
+        .has(" (PR #8 is open)");
+
+    repo.prs(&[("CLOSED", "topic", &head, 7, "main")]);
+    repo.groom("topic")
+        .has("Note: PR #7 was closed, not merged.");
+    repo.groom("-a").has(" (PR #7 was closed, not merged)");
+
+    // A merge into a different branch says more than an earlier closed PR.
+    repo.prs(&[
+        ("CLOSED", "topic", &head, 6, "main"),
+        ("MERGED", "topic", &head, 7, "goal"),
+    ]);
+    repo.groom("topic")
+        .has("Note: PR #7 was merged into goal, not main.");
+
+    // A PR of an older branch with the same name.
+    let old = repo.git("rev-parse main");
+    repo.prs(&[("CLOSED", "topic", &old, 7, "main")]);
+    repo.groom("topic").lacks("PR #7");
+}
+
+#[test]
+fn a_pr_from_a_fork_counts_only_if_we_have_its_commits() {
+    let repo = Repo::new();
+    repo.branch("topic");
+    repo.git("push -q origin topic");
+    let ours = repo.git("rev-parse topic");
+    let theirs = "0123456789012345678901234567890123456789";
+    repo.prs(&[("OPEN", "topic", theirs, 8, "main")]);
+    repo.move_prs_to_a_fork();
+    repo.groom("topic").lacks("PR #8");
+
+    // Origin can be our fork, with the PR in the original repository.
+    repo.prs(&[("OPEN", "topic", &ours, 8, "main")]);
+    repo.move_prs_to_a_fork();
+    repo.groom("topic").has("Note: PR #8 is open.");
+
+    repo.rebase_merge("topic");
+    repo.groom("-a")
+        .has("origin/topic: PR #8 is open and uses it");
+    repo.prs(&[("OPEN", "topic", theirs, 8, "main")]);
+    repo.move_prs_to_a_fork();
+    repo.groom("-a").has("git push origin --delete topic");
 }
 
 #[test]
@@ -423,7 +543,7 @@ fn a_branch_in_an_unfinished_rebase_stays() {
     repo.git("switch -q topic");
     assert!(!repo.try_git(&repo.work(), "rebase main").status.success());
     let head = repo.git("rev-parse topic");
-    repo.gh(&format!("printf 'topic\\t{head}\\t7\\tmain\\n'"));
+    repo.prs(&[("MERGED", "topic", &head, 7, "main")]);
     let answer = repo.groom("-a");
     answer.has("rebase of topic in ");
     answer.has("topic: merged, but a rebase is not finished");

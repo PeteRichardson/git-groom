@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::process::Command;
+use std::thread;
 
 use crate::git::{Git, Result, output};
 
@@ -96,18 +97,29 @@ struct PullRequest {
     head: String,
     number: String,
     into: String,
+    /// `OPEN`, `MERGED`, or `CLOSED` for a PR that was closed without a merge.
+    state: String,
+    /// Whether the head is in a different repository from the base.
+    from_fork: bool,
 }
 
-/// The merged PRs, from `gh`. Empty without `gh`, or if the remote is not on
-/// GitHub.
-fn merged_prs(branch: Option<&str>) -> Vec<PullRequest> {
+/// What we ask `gh` for, in the order that `prs` reads it.
+const FIELDS: [&str; 6] = [
+    "headRefName",
+    "headRefOid",
+    "number",
+    "baseRefName",
+    "state",
+    "isCrossRepository",
+];
+
+/// The open or the closed PRs, from `gh`. For `gh`, a merged PR is closed too.
+/// Empty without `gh`, or if the remote is not on GitHub.
+fn prs(state: &str, branch: Option<&str>) -> Vec<PullRequest> {
     let mut gh = Command::new("gh");
-    gh.args(["pr", "list", "--state", "merged", "--limit", "1000"])
-        .args(["--json", "number,headRefName,headRefOid,baseRefName"])
-        .args([
-            "--jq",
-            ".[] | [.headRefName, .headRefOid, .number, .baseRefName] | @tsv",
-        ]);
+    gh.args(["pr", "list", "--state", state, "--limit", "1000"])
+        .args(["--json", &FIELDS.join(",")])
+        .args(["--jq", &format!(".[] | [.{}] | @tsv", FIELDS.join(", ."))]);
     if let Some(branch) = branch {
         gh.args(["--head", branch]);
     }
@@ -120,6 +132,8 @@ fn merged_prs(branch: Option<&str>) -> Vec<PullRequest> {
                 head: fields.next()?,
                 number: fields.next()?,
                 into: fields.next()?,
+                state: fields.next()?,
+                from_fork: fields.next()? == "true",
             })
         })
         .collect()
@@ -132,10 +146,33 @@ pub struct Checker<'a> {
 }
 
 impl<'a> Checker<'a> {
-    /// `only` limits the PR search to one branch.
+    /// `only` limits the search for closed PRs to one branch. An open PR can
+    /// use that branch as its base, so we always need all of them.
     pub fn new(git: &'a Git, base: Base, only: Option<&str>) -> Self {
-        let prs = merged_prs(only);
+        let prs = thread::scope(|scope| {
+            let open = scope.spawn(|| prs("open", None));
+            let mut all = prs("closed", only);
+            all.extend(open.join().unwrap_or_default());
+            all
+        });
         Checker { git, base, prs }
+    }
+
+    fn prs_in(&self, state: &str) -> impl Iterator<Item = &PullRequest> {
+        self.prs.iter().filter(move |pr| pr.state == state)
+    }
+
+    /// The open PR that has this branch of origin as its head or its base.
+    pub fn open_pr(&self, branch: &str) -> Option<&str> {
+        self.prs_in("OPEN")
+            .find(|pr| pr.into == branch || self.is_head(pr, branch))
+            .map(|pr| pr.number.as_str())
+    }
+
+    /// Whether a PR is from this branch. The fork of another person can have a
+    /// branch with the same name, but then we do not have its commits.
+    fn is_head(&self, pr: &PullRequest, branch: &str) -> bool {
+        pr.branch == branch && (!pr.from_fork || is_commit(self.git, &pr.head))
     }
 
     /// Check a local branch.
@@ -173,7 +210,7 @@ impl<'a> Checker<'a> {
         }
         // GitHub's record: a merged PR that had every commit of the branch.
         let mut note = None;
-        for pr in self.prs.iter().filter(|pr| pr.branch == branch) {
+        for pr in self.prs_in("MERGED").filter(|pr| pr.branch == branch) {
             if !git.ok(&["merge-base", "--is-ancestor", commit, &pr.head]) {
                 continue;
             }
@@ -185,7 +222,32 @@ impl<'a> Checker<'a> {
                 pr.number, pr.into, self.base.name
             ));
         }
+        let note = self
+            .open_note(branch)
+            .or(note)
+            .or_else(|| self.closed_note(commit, branch));
         Ok(Verdict::Unmerged(note))
+    }
+
+    fn open_note(&self, branch: &str) -> Option<String> {
+        self.prs_in("OPEN")
+            .find(|pr| self.is_head(pr, branch))
+            .map(|pr| format!("PR #{} is open", pr.number))
+    }
+
+    fn closed_note(&self, commit: &str, branch: &str) -> Option<String> {
+        self.prs_in("CLOSED")
+            .find(|pr| pr.branch == branch && self.shares_work(commit, &pr.head))
+            .map(|pr| format!("PR #{} was closed, not merged", pr.number))
+    }
+
+    /// Whether two commits have a commit in common that is not on the base. If
+    /// not, the PR was for an older branch with the same name.
+    fn shares_work(&self, commit: &str, head: &str) -> bool {
+        let base = &self.base.reference;
+        self.git
+            .run(&["merge-base", commit, head])
+            .is_ok_and(|common| !self.git.ok(&["merge-base", "--is-ancestor", &common, base]))
     }
 
     /// The age of a branch that never had a commit of its own. The reflog says

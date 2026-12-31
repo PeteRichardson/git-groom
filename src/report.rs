@@ -44,6 +44,7 @@ pub fn branch(git: &Git, checker: &Checker, name: &str) -> Result<bool> {
         return Ok(false);
     }
     plan.delete_branch(name)?;
+    section("Keep:", &plan.kept);
     section(IGNORED, &plan.ignored);
     section("To delete it:", &plan.commands());
     Ok(true)
@@ -139,9 +140,10 @@ pub fn repository(git: &Git, checker: &Checker, dead: &[String]) -> Result<()> {
             continue;
         }
         let reference = format!("refs/remotes/origin/{name}");
-        if let Verdict::Merged(how) = checker.check(&reference, &name)? {
+        if let Verdict::Merged(how) = checker.check(&reference, &name)?
+            && plan.delete_remote_branch(&name)
+        {
             safe.push(format!("origin/{name}, no local branch ({how})"));
-            plan.delete_remote_branch(&name);
         }
     }
 
@@ -173,6 +175,7 @@ pub fn repository(git: &Git, checker: &Checker, dead: &[String]) -> Result<()> {
     section("⚠️  Not finished:", &unfinished);
     section("⚠️  Only on this computer:", &only_here);
     section("⚠️  Cannot reach these remotes:", &dead);
+    keep.append(&mut plan.kept);
     section("Keep:", &keep);
     section("✅ Safe to delete:", &safe);
     section(IGNORED, &plan.ignored);

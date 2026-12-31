@@ -19,6 +19,8 @@ pub struct Plan<'a> {
     go_to_main: bool,
     /// The ignored files that go away with each worktree.
     pub ignored: Vec<String>,
+    /// The merged remote branches that must stay, and why.
+    pub kept: Vec<String>,
     commands: Vec<String>,
 }
 
@@ -36,6 +38,7 @@ impl<'a> Plan<'a> {
             prune: false,
             go_to_main: false,
             ignored: Vec::new(),
+            kept: Vec::new(),
             commands: Vec::new(),
         })
     }
@@ -69,8 +72,16 @@ impl<'a> Plan<'a> {
         Ok(())
     }
 
-    pub fn delete_remote_branch(&mut self, branch: &str) {
+    /// Delete a merged remote branch. False if it stays: GitHub can close an
+    /// open PR when its head or its base goes away.
+    pub fn delete_remote_branch(&mut self, branch: &str) -> bool {
+        if let Some(number) = self.checker.open_pr(branch) {
+            self.kept
+                .push(format!("origin/{branch}: PR #{number} is open and uses it"));
+            return false;
+        }
         self.add(&["push", "origin", "--delete", branch]);
+        true
     }
 
     pub fn drop_stash(&mut self, index: usize) {

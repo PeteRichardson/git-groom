@@ -29,7 +29,8 @@ last decision stays with you.
 - Rust 1.88 or later, to build it.
 - Git 2.36 or later.
 - Optional: the [GitHub CLI](https://cli.github.com) (`gh`), logged in. Without
-  it, the pull request test finds nothing, and the other tests still work.
+  it, the report has nothing about pull requests, and the other tests still
+  work.
 
 ## Install
 
@@ -118,6 +119,13 @@ The first of these that is true:
 A merged branch stays if its worktree is locked, has files that are not
 committed, or has an operation that is not finished.
 
+A merged branch on `origin` stays if an open PR uses it as its head or its base.
+The report names the PR below `Keep:`. You can still delete the local branch,
+and the exit status does not change.
+
+If a branch is not merged, the report shows if its PR is open, was closed without
+a merge, or was merged into a different branch.
+
 ## When a stash is safe
 
 Its changed files are the same on the base branch, or its diff is a commit
@@ -133,10 +141,11 @@ different, the stash stays.
   branches in your repository. Use `--no-fetch` to prevent this.
 - To compare squash merges and stashes, it writes loose commits that are on no
   branch. Git removes them later.
-- With `--no-fetch`, it still asks `gh` for merged PRs.
+- With `--no-fetch`, it still asks `gh` for PRs.
 - It looks for merged remote branches only on `origin`. For the other remotes, it
   only tests that they answer in 10 seconds.
-- It reads a maximum of 1000 merged PRs from `gh`.
+- It reads a maximum of 1000 open PRs and 1000 closed PRs from `gh`. Merged PRs
+  are in the closed ones.
 
 ## Development
 
