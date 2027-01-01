@@ -8,6 +8,8 @@ use std::process::{Command, Output};
 use tempfile::TempDir;
 
 const IGNORED: &str = "These commands also delete ignored files:";
+const TRACKED: &str = "Tracked files that .gitignore matches:";
+const UNTRACK: &str = "To stop tracking these files (then make a commit):";
 const BEHIND: &str = "Not up to date with the remote:";
 
 /// A clone in `work`, with `main` pushed to the bare repository `origin.git`.
@@ -741,6 +743,84 @@ fn the_fetch_keeps_tags_that_are_only_here() {
     repo.git("tag mine");
     repo.groom("-a").has("tag mine: not on origin");
     repo.git("rev-parse refs/tags/mine");
+}
+
+#[test]
+fn a_tracked_file_that_gitignore_matches_gets_a_suggestion() {
+    let repo = Repo::new();
+    fs::create_dir(repo.work().join("build")).unwrap();
+    repo.write("build/my app", "text");
+    repo.write("debug.log", "text");
+    repo.commit("normal", "line");
+    repo.write(".gitignore", "build/\n*.log\n");
+    repo.commit("normal", "rules");
+    repo.git("push -q");
+
+    let answer = repo.groom("-a");
+    let files = answer.section(TRACKED);
+    assert_eq!(files[..2], ["build/my app", "debug.log"]);
+    answer
+        .has("This can be on purpose")
+        .has("git deletes them for other people when they pull")
+        .has("change the secret")
+        .has("Nothing to clean up.");
+    let commands = answer.section(UNTRACK);
+    assert_eq!(
+        commands,
+        [
+            "git rm --cached -- 'build/my app'",
+            "git rm --cached -- debug.log"
+        ]
+    );
+    repo.run(&repo.work(), &commands);
+    assert!(repo.work().join("debug.log").exists());
+    repo.groom("-a").lacks(TRACKED).lacks(UNTRACK);
+}
+
+#[test]
+fn many_tracked_files_that_gitignore_matches_get_a_count() {
+    let repo = Repo::new();
+    for number in 1..=7 {
+        repo.write(&format!("{number}.log"), "text");
+    }
+    repo.commit("normal", "line");
+    repo.write(".gitignore", "*.log\n");
+    repo.commit("normal", "rules");
+    let answer = repo.groom("-a");
+    let files = answer.section(TRACKED);
+    assert_eq!(files[4..6], ["5.log", "and 2 more files"]);
+    assert_eq!(answer.section(UNTRACK).len(), 5);
+}
+
+#[test]
+fn tracked_files_that_gitignore_matches_show_from_a_subfolder() {
+    let repo = Repo::new();
+    repo.write("debug.log", "text");
+    let folder = repo.work().join("folder");
+    fs::create_dir(&folder).unwrap();
+    repo.write("folder/normal", "text");
+    repo.write(".gitignore", "*.log\n");
+    repo.git("add -f .");
+    repo.commit("base", "files");
+    repo.git("push -q");
+    let answer = repo.groom_in(&folder, "-a");
+    repo.run(&folder, &answer.section(UNTRACK));
+    repo.groom("-a").lacks(TRACKED);
+}
+
+#[test]
+fn a_file_in_a_merge_conflict_shows_one_time() {
+    let repo = Repo::new();
+    repo.commit("debug.log", "base");
+    repo.git("switch -qc topic");
+    repo.commit("debug.log", "theirs");
+    repo.git("switch -q main");
+    repo.commit("debug.log", "ours");
+    repo.write(".gitignore", "*.log\n");
+    repo.commit("normal", "rules");
+    assert!(!repo.try_git(&repo.work(), "merge topic").status.success());
+    let answer = repo.groom("-a");
+    assert_eq!(answer.section(UNTRACK), ["git rm --cached -- debug.log"]);
 }
 
 #[test]
