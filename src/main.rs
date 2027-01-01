@@ -6,6 +6,7 @@ mod plan;
 mod report;
 mod stash;
 mod text;
+mod upstream;
 mod worktree;
 
 use std::process::ExitCode;
@@ -57,8 +58,9 @@ fn run(options: &Options) -> Result<bool> {
     }
     let remotes = git.run(&["remote"])?;
     let mut dead = Vec::new();
-    if !options.no_fetch && remotes.lines().any(|remote| remote == "origin") && !git.fetch_origin()
-    {
+    let has_origin = remotes.lines().any(|remote| remote == "origin");
+    let fetched = !options.no_fetch && has_origin && git.fetch_origin();
+    if !options.no_fetch && has_origin && !fetched {
         eprintln!("warning: fetch failed; the result can be out of date");
         dead.push("origin".to_string());
     }
@@ -68,7 +70,7 @@ fn run(options: &Options) -> Result<bool> {
         if !options.no_fetch {
             dead.extend(report::unreachable(&git, &remotes));
         }
-        report::repository(&git, &Checker::new(&git, base, None), &dead)?;
+        report::repository(&git, &Checker::new(&git, base, None), &dead, fetched)?;
         return Ok(true);
     }
     let branch = match &options.branch {

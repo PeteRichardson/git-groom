@@ -4,7 +4,7 @@
 
 `git groom` tells you in words whether a branch is safe to delete. With `-a`, it
 reports on the full repository: branches, worktrees, stashes, unfinished
-operations, work that is not pushed, and remotes that do not answer.
+operations, work that is not pushed or not pulled, and remotes that do not answer.
 `git branch --merged` finds only branches whose commits are on the base branch.
 `git groom` also finds rebase merges, squash merges, and pull requests that
 GitHub merged. It prints the commands for the cleanup, but never runs them: the
@@ -19,6 +19,7 @@ last decision stays with you.
 - [Examples](#examples)
 - [Usage](#usage)
 - [When a branch is merged](#when-a-branch-is-merged)
+- [When a branch is not up to date](#when-a-branch-is-not-up-to-date)
 - [When a stash is safe](#when-a-stash-is-safe)
 - [Limits](#limits)
 - [Development](#development)
@@ -131,6 +132,20 @@ the commits can be only on your computer. Thus the tool does not offer to delete
 the local branch for this reason. With `-a`, it gives a `git log` command that
 shows the commits.
 
+## When a branch is not up to date
+
+With `-a`, the report shows each local branch that does not have all commits of
+its remote branch. It does not show a branch that is safe to delete.
+
+- **Only behind:** the report gives a command below `To update:`. The command only
+  moves the branch forward, and git refuses it if that loses a commit. Do these
+  commands before the cleanup.
+- **Also ahead:** the report gives no command. You must select a merge, a rebase,
+  or a force push.
+
+There is also no command if the worktree of the branch has an operation that is
+not finished, or if its folder is missing.
+
 ## When a stash is safe
 
 Its changed files are the same on the base branch, or its diff is a commit
@@ -146,6 +161,8 @@ different, the stash stays.
   branches in your repository. Use `--no-fetch` to prevent this.
 - To compare squash merges and stashes, it writes loose commits that are on no
   branch. Git removes them later.
+- It fetches only from `origin`. If a branch tracks a different remote, the
+  numbers are from the last fetch of that remote.
 - With `--no-fetch`, it still asks `gh` for PRs.
 - It looks for merged remote branches only on `origin`. For the other remotes, it
   only tests that they answer in 10 seconds.

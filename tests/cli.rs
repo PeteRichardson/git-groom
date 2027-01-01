@@ -8,6 +8,7 @@ use std::process::{Command, Output};
 use tempfile::TempDir;
 
 const IGNORED: &str = "These commands also delete ignored files:";
+const BEHIND: &str = "Not up to date with the remote:";
 
 /// A clone in `work`, with `main` pushed to the bare repository `origin.git`.
 struct Repo {
@@ -186,6 +187,11 @@ impl Repo {
         let mut commands = answer.section("To clean up:");
         commands.extend(answer.section("To delete it:"));
         assert!(!commands.is_empty(), "no commands in:\n{}", answer.text);
+        self.run(dir, &commands);
+    }
+
+    #[track_caller]
+    fn run(&self, dir: &Path, commands: &[&str]) {
         let script = format!("set -e\n{}", commands.join("\n"));
         let out = self
             .command("sh", dir)
@@ -531,6 +537,114 @@ fn a_branch_whose_remote_branch_is_gone_gets_a_look_first() {
     repo.rebase_merge("topic");
     let answer = repo.groom("-a");
     answer.has("git branch -D topic").lacks(look);
+}
+
+#[test]
+fn a_branch_that_is_behind_gets_a_command_that_only_moves_it_forward() {
+    let repo = Repo::new();
+    repo.branch("topic");
+    repo.git("push -qu origin topic");
+    repo.groom("-a").lacks(BEHIND).lacks("To update:");
+    let topic = repo.git("rev-parse topic");
+    repo.git("switch -q topic");
+    repo.git("reset -q --hard topic~1");
+    repo.git("switch -q main");
+    repo.commit("base", "newer");
+    repo.git("push -q");
+    let newest = [repo.git("rev-parse main"), topic];
+    repo.git("reset -q --hard main~1");
+
+    let answer = repo.groom("-a");
+    assert_eq!(
+        answer.section(BEHIND),
+        [
+            "main: 1 commit behind origin/main",
+            "topic: 1 commit behind origin/topic"
+        ]
+    );
+    let work = repo.work();
+    let commands = answer.section("To update:");
+    assert_eq!(
+        commands,
+        [
+            format!("git -C {} merge --ff-only origin/main", work.display()),
+            "git fetch . origin/topic:topic".to_string()
+        ]
+    );
+    answer.has("Nothing to clean up.");
+    repo.run(&work, &commands);
+    let now = [repo.git("rev-parse main"), repo.git("rev-parse topic")];
+    assert_eq!(now, newest);
+    repo.groom("-a").lacks(BEHIND).lacks("To update:");
+}
+
+#[test]
+fn a_branch_that_has_diverged_gets_no_command() {
+    let repo = Repo::new();
+    repo.branch("topic");
+    repo.git("push -qu origin topic");
+    repo.git("switch -q topic");
+    repo.git("commit -q --amend -m changed");
+    repo.commit("topic", "three");
+    repo.git("switch -q main");
+    let answer = repo.groom("-a");
+    assert_eq!(
+        answer.section(BEHIND),
+        ["topic: 2 commits ahead of origin/topic, and 1 commit behind it"]
+    );
+    answer.lacks("To update:");
+}
+
+#[test]
+fn a_branch_in_an_unfinished_operation_gets_no_update_command() {
+    let repo = Repo::new();
+    repo.branch("topic");
+    repo.git("push -qu origin topic");
+    repo.git("switch -q topic");
+    repo.git("reset -q --hard topic~1");
+    repo.git("bisect start");
+    let answer = repo.groom("-a");
+    assert_eq!(
+        answer.section(BEHIND),
+        ["topic: 1 commit behind origin/topic"]
+    );
+    answer.lacks("To update:");
+    repo.git("bisect reset");
+    repo.groom("-a").has("To update:");
+
+    // The folder of the worktree does not exist.
+    repo.git("switch -q main");
+    repo.git("worktree add -q ../tree topic");
+    fs::remove_dir_all(repo.root.join("tree")).unwrap();
+    repo.groom("-a").has(BEHIND).lacks("To update:");
+}
+
+#[test]
+fn a_branch_that_is_safe_to_delete_gets_no_update() {
+    let repo = Repo::new();
+    repo.git("switch -qc old --track origin/main");
+    repo.git("switch -q main");
+    repo.commit("base", "newer");
+    repo.git("push -q");
+    let answer = repo.groom("-a");
+    answer.has("git branch -D old").lacks(BEHIND);
+}
+
+#[test]
+fn old_numbers_have_a_warning() {
+    let old = "No fetch was done, so these numbers can be out of date.";
+    let repo = Repo::new();
+    repo.commit("base", "newer");
+    repo.git("push -q");
+    repo.git("reset -q --hard main~1");
+    repo.groom("-a").has(BEHIND).lacks(old);
+    let answer = repo.groom("-a --no-fetch");
+    assert_eq!(
+        answer.section(BEHIND),
+        ["main: 1 commit behind origin/main", old]
+    );
+    repo.git("remote set-url origin ../nothing");
+    repo.groom("-a").has(old);
 }
 
 #[test]

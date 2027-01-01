@@ -6,6 +6,12 @@ pub fn count(number: usize, noun: &str) -> String {
     format!("{number} {noun}{plural}")
 }
 
+/// A git command that a shell can run.
+pub fn git_command(args: &[&str]) -> String {
+    let words: Vec<String> = args.iter().map(|arg| quote(arg)).collect();
+    format!("git {}", words.join(" "))
+}
+
 /// A word that a shell reads as one argument.
 pub fn quote(word: &str) -> String {
     let plain = |c: char| c.is_alphanumeric() || "_-./@%+=:,".contains(c);
