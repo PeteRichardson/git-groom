@@ -12,6 +12,11 @@ use crate::text::{count, cut, git_command};
 use crate::upstream::Upstream;
 use crate::worktree::Worktree;
 
+const TRACKED_NOTES: [&str; 3] = [
+    "This can be on purpose, so it is only a suggestion.",
+    "The commands keep the files here, but git deletes them for other people when they pull.",
+    "The files stay in the history. If one holds a secret, change the secret.",
+];
 const IGNORED: &str = "⚠️  These commands also delete ignored files:";
 const GONE: &str = "its remote branch is gone";
 
@@ -224,9 +229,20 @@ pub fn repository(git: &Git, checker: &Checker, dead: &[String], fetched: bool) 
         push_tags.push(git_command(&["push", "origin", &reference]));
         delete_tags.push(git_command(&["tag", "-d", tag]));
     }
-    only_here.extend(more_tags(hidden));
+    only_here.extend(more(hidden, "tag"));
     let hidden = cut(&mut tags.different);
-    tags.different.extend(more_tags(hidden));
+    tags.different.extend(more(hidden, "tag"));
+
+    let mut tracked = tracked_but_ignored(git)?;
+    let hidden = cut(&mut tracked);
+    let untrack: Vec<String> = tracked
+        .iter()
+        .map(|file| git_command(&["rm", "--cached", "--", file]))
+        .collect();
+    if !tracked.is_empty() {
+        tracked.extend(more(hidden, "file"));
+        tracked.extend(TRACKED_NOTES.map(String::from));
+    }
 
     let dead: Vec<String> = dead
         .iter()
@@ -239,6 +255,7 @@ pub fn repository(git: &Git, checker: &Checker, dead: &[String], fetched: bool) 
     section("Keep:", &keep);
     section("Not up to date with the remote:", &stale);
     section("Different on origin:", &tags.different);
+    section("Tracked files that .gitignore matches:", &tracked);
     section("Look at these commits first:", &look);
     section("✅ Safe to delete:", &safe);
     section(IGNORED, &plan.ignored);
@@ -251,12 +268,20 @@ pub fn repository(git: &Git, checker: &Checker, dead: &[String], fetched: bool) 
         println!("Nothing to clean up.");
     }
     section("To clean up:", &commands);
+    // After the cleanup: it can delete the branch that gets this commit.
+    if commands.is_empty() && !untrack.is_empty() {
+        println!();
+    }
+    section(
+        "To stop tracking these files (then make a commit):",
+        &untrack,
+    );
     Ok(())
 }
 
-/// The last line of a list of tags that we cut.
-fn more_tags(hidden: usize) -> Option<String> {
-    (hidden > 0).then(|| format!("and {}", count(hidden, "more tag")))
+/// The last line of a list that we cut.
+fn more(hidden: usize, noun: &str) -> Option<String> {
+    (hidden > 0).then(|| format!("and {}", count(hidden, &format!("more {noun}"))))
 }
 
 /// The command that moves a branch forward to its remote branch. Git refuses
@@ -296,6 +321,25 @@ fn names(git: &Git, prefix: &str, strip: usize) -> Result<Vec<String>> {
     let format = format!("--format=%(refname:lstrip={strip})");
     let text = git.run(&["for-each-ref", &format, prefix])?;
     Ok(text.lines().map(String::from).collect())
+}
+
+/// The files of this worktree that git tracks, but a `.gitignore` matches.
+fn tracked_but_ignored(git: &Git) -> Result<Vec<String>> {
+    let text = git.run(&[
+        "ls-files",
+        "-z",
+        "--cached",
+        // A merge conflict has more than one version of a file.
+        "--deduplicate",
+        "--ignored",
+        "--exclude-per-directory=.gitignore",
+        // All files, also if we start in a subfolder. The names are relative
+        // to it, so the commands work there.
+        "--",
+        ":/",
+    ])?;
+    let files = text.split('\0').filter(|file| !file.is_empty());
+    Ok(files.map(String::from).collect())
 }
 
 /// The number of commits of a branch or tag that are on no remote branch.

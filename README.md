@@ -4,8 +4,8 @@
 
 `git groom` tells you in words whether a branch is safe to delete. With `-a`, it
 reports on the full repository: branches, worktrees, stashes, unfinished
-operations, tags, work that is not pushed or not pulled, and remotes that do not
-answer.
+operations, tags, work that is not pushed or not pulled, tracked files that
+`.gitignore` matches, and remotes that do not answer.
 `git branch --merged` finds only branches whose commits are on the base branch.
 `git groom` also finds rebase merges, squash merges, and pull requests that
 GitHub merged. It prints the commands for the cleanup, but never runs them: the
@@ -23,6 +23,7 @@ last decision stays with you.
 - [When a branch is not up to date](#when-a-branch-is-not-up-to-date)
 - [When a stash is safe](#when-a-stash-is-safe)
 - [When a tag is not on origin](#when-a-tag-is-not-on-origin)
+- [When .gitignore matches a tracked file](#when-gitignore-matches-a-tracked-file)
 - [Limits](#limits)
 - [Development](#development)
 - [License](#license)
@@ -167,6 +168,21 @@ the tags on `origin`:
   command. Somebody moved the tag, and only you can know which one is correct.
 
 The report names a maximum of five tags of each type, the newest first.
+
+## When .gitignore matches a tracked file
+
+Git ignores a `.gitignore` rule for a file that it already tracks. Usually
+somebody added the file before the rule. With `-a`, the report names a maximum of
+five of these files, and gives a `git rm --cached` command for each one. Make a
+commit after these commands.
+
+- Some projects do this on purpose, so it is only a suggestion.
+- The file stays on your computer, but git deletes it for other people when they
+  pull.
+- The file stays in the history. If it holds a secret, change the secret.
+
+The report reads only the worktree that you are in, and only `.gitignore` files,
+not your personal ignore rules.
 
 ## Limits
 
