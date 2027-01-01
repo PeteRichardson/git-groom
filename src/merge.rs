@@ -274,6 +274,14 @@ impl<'a> Checker<'a> {
         Some(age.trim_end_matches('}').to_string())
     }
 
+    /// Whether a branch tracks a remote branch that does not exist now.
+    pub fn remote_is_gone(&self, branch: &str) -> Result<bool> {
+        let reference = format!("refs/heads/{branch}");
+        let format = "--format=%(upstream) %(upstream:track)";
+        let upstream = self.git.run(&["for-each-ref", format, &reference])?;
+        Ok(upstream.starts_with("refs/remotes/") && upstream.ends_with(" [gone]"))
+    }
+
     /// The commits of a branch that have no equal on the base, one per line.
     pub fn unmerged(&self, branch: &str) -> Result<String> {
         self.git.run(&[
