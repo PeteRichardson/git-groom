@@ -25,11 +25,12 @@ use merge::{Base, Checker};
 #[derive(Parser)]
 #[command(name = "git-groom", bin_name = "git groom", version)]
 struct Options {
-    /// The branch to check [default: the current branch]
+    /// Check only this branch [default: the full repository]
     branch: Option<String>,
 
-    /// Check the full repository, and suggest a cleanup
+    /// Check the full repository, and suggest a cleanup (the default)
     #[arg(short, long, conflicts_with = "branch")]
+    #[expect(dead_code, reason = "it is the default; we accept the flag")]
     all: bool,
 
     /// Compare with this branch, not with origin's default branch
@@ -67,18 +68,12 @@ fn run(options: &Options) -> Result<bool> {
     }
     let base = Base::find(&git, options.into.as_deref())?;
 
-    if options.all {
-        if !options.no_fetch {
-            dead.extend(report::unreachable(&git, &remotes));
-        }
-        report::repository(&git, &Checker::new(&git, base, None), &dead, fetched)?;
-        return Ok(true);
+    if let Some(branch) = &options.branch {
+        return report::branch(&git, &Checker::new(&git, base, Some(branch)), branch);
     }
-    let branch = match &options.branch {
-        Some(branch) => branch.clone(),
-        None => git
-            .run(&["symbolic-ref", "--quiet", "--short", "HEAD"])
-            .map_err(|_| "no branch is checked out; name one")?,
-    };
-    report::branch(&git, &Checker::new(&git, base, Some(&branch)), &branch)
+    if !options.no_fetch {
+        dead.extend(report::unreachable(&git, &remotes));
+    }
+    report::repository(&git, &Checker::new(&git, base, None), &dead, fetched)?;
+    Ok(true)
 }

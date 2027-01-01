@@ -2,10 +2,10 @@
 
 > Say what is left in a git repository, and what is safe to delete.
 
-`git groom` tells you in words whether a branch is safe to delete. With `-a`, it
-reports on the full repository: branches, worktrees, stashes, unfinished
-operations, tags, work that is not pushed or not pulled, tracked files that
-`.gitignore` matches, and remotes that do not answer.
+`git groom` reports on the full repository: branches, worktrees, stashes,
+unfinished operations, tags, work that is not pushed or not pulled, tracked files
+that `.gitignore` matches, and remotes that do not answer. With a branch name, it
+tells you in words whether that branch is safe to delete.
 `git branch --merged` finds only branches whose commits are on the base branch.
 `git groom` also finds rebase merges, squash merges, and pull requests that
 GitHub merged. It prints the commands for the cleanup, but never runs them: the
@@ -71,7 +71,7 @@ $ git groom new-search
 The full repository:
 
 ```console
-$ git groom -a
+$ git groom
 ⚠️  Only on this computer:
   new-search: 2 commits not merged, 2 not pushed, last commit 1 second ago
   stash 0: On main: try a new title, 0 seconds ago
@@ -92,8 +92,9 @@ before its branch, and the stash with the highest number must go first.
 ## Usage
 
 ```
-git groom [BRANCH]     check one branch (default: the current branch)
-git groom -a           check the full repository
+git groom              check the full repository
+git groom BRANCH       check one branch
+  -a, --all            check the full repository (the default)
   -i, --into BRANCH    compare with BRANCH, not with origin's default branch
   -n, --no-fetch       do not contact the remotes with git first
   -V, --version        print the version
@@ -101,7 +102,7 @@ git groom -a           check the full repository
 
 Use `-h` for help: `git groom --help` looks for a man page.
 
-| Exit status | One branch     | `-a`                   |
+| Exit status | One branch     | Full repository        |
 |-------------|----------------|------------------------|
 | 0           | safe to delete | the report is complete |
 | 1           | not safe       | not used               |
@@ -132,13 +133,13 @@ a merge, or was merged into a different branch.
 
 It also shows if the remote branch is gone. This is usual after a PR closes, but
 the commits can be only on your computer. Thus the tool does not offer to delete
-the local branch for this reason. With `-a`, it gives a `git log` command that
+the local branch for this reason. The full report gives a `git log` command that
 shows the commits.
 
 ## When a branch is not up to date
 
-With `-a`, the report shows each local branch that does not have all commits of
-its remote branch. It does not show a branch that is safe to delete.
+The full report shows each local branch that does not have all commits of its
+remote branch. It does not show a branch that is safe to delete.
 
 - **Only behind:** the report gives a command below `To update:`. The command only
   moves the branch forward, and git refuses it if that loses a commit. Do these
@@ -157,8 +158,8 @@ different, the stash stays.
 
 ## When a tag is not on origin
 
-`git push` does not push tags. With `-a`, the report compares the tags here with
-the tags on `origin`:
+`git push` does not push tags. The full report compares the tags here with the
+tags on `origin`:
 
 - **Not on origin:** the report gives the commands to push the tags, and the
   commands to delete them. Select one for each tag. If no remote branch has the
@@ -172,8 +173,8 @@ The report names a maximum of five tags of each type, the newest first.
 ## When .gitignore matches a tracked file
 
 Git ignores a `.gitignore` rule for a file that it already tracks. Usually
-somebody added the file before the rule. With `-a`, the report names a maximum of
-five of these files, and gives a `git rm --cached` command for each one. Make a
+somebody added the file before the rule. The full report names a maximum of five
+of these files, and gives a `git rm --cached` command for each one. Make a
 commit after these commands.
 
 - Some projects do this on purpose, so it is only a suggestion.

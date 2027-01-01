@@ -279,13 +279,13 @@ fn a_change_inside_a_merge_commit_is_not_missed() {
 }
 
 #[test]
-fn the_current_branch_is_the_default() {
+fn the_cleanup_of_the_current_branch_switches_first() {
     let repo = Repo::new();
     repo.branch("topic");
     repo.rebase_merge("topic");
     repo.git("push -q origin topic");
     repo.git("switch -q topic");
-    let answer = repo.groom("");
+    let answer = repo.groom("topic");
     assert_eq!(answer.status, 0);
     let switch = format!("git -C {} switch main", repo.work().display());
     assert_eq!(
@@ -454,6 +454,21 @@ fn errors_have_status_2() {
 }
 
 // The full repository
+
+#[test]
+fn the_full_report_is_the_default() {
+    let repo = Repo::new();
+    repo.branch("done");
+    repo.branch("open");
+    repo.rebase_merge("done");
+    repo.git("switch -q open");
+    let answer = repo.groom("");
+    assert_eq!(answer.status, 0);
+    assert_eq!(answer.section("To clean up:"), ["git branch -D done"]);
+    answer.has("open: 2 commits not merged");
+    assert_eq!(repo.groom("-a").status, 0);
+    assert_eq!(repo.groom("-a open").status, 2);
+}
 
 #[test]
 fn a_clean_repository_has_nothing_to_clean_up() {
