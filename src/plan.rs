@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::git::{Git, Result};
 use crate::merge::{Checker, Verdict};
-use crate::text::quote;
+use crate::text::{git_command, quote};
 use crate::worktree::Worktree;
 
 pub struct Plan<'a> {
@@ -43,7 +43,8 @@ impl<'a> Plan<'a> {
         })
     }
 
-    fn tree_of(&self, branch: &str) -> Option<&'a Worktree> {
+    /// The worktree that needs a branch.
+    pub fn tree_of(&self, branch: &str) -> Option<&'a Worktree> {
         self.trees.iter().find(|tree| tree.holds() == Some(branch))
     }
 
@@ -112,8 +113,7 @@ impl<'a> Plan<'a> {
     }
 
     fn add(&mut self, args: &[&str]) {
-        let words: Vec<String> = args.iter().map(|arg| quote(arg)).collect();
-        self.commands.push(format!("git {}", words.join(" ")));
+        self.commands.push(git_command(args));
     }
 
     /// The commands, in an order that works.

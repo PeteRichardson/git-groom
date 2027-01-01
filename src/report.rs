@@ -7,7 +7,8 @@ use crate::git::{Git, Result};
 use crate::merge::{Checker, Verdict};
 use crate::plan::{Plan, has_lost_commits};
 use crate::stash::Stash;
-use crate::text::{count, quote};
+use crate::text::{count, git_command};
+use crate::upstream::Upstream;
 use crate::worktree::Worktree;
 
 const IGNORED: &str = "⚠️  These commands also delete ignored files:";
@@ -34,7 +35,7 @@ pub fn branch(git: &Git, checker: &Checker, name: &str) -> Result<bool> {
             if let Some(note) = note {
                 println!("   Note: {note}.");
             }
-            if checker.remote_is_gone(name)? {
+            if Upstream::of(git, name)?.is_some_and(|upstream| upstream.gone) {
                 println!("   Note: {GONE}.");
             }
             return Ok(false);
@@ -54,8 +55,9 @@ pub fn branch(git: &Git, checker: &Checker, name: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// Report on everything that is left in the repository.
-pub fn repository(git: &Git, checker: &Checker, dead: &[String]) -> Result<()> {
+/// Report on everything that is left in the repository. `fetched` tells if we
+/// have the newest state of origin.
+pub fn repository(git: &Git, checker: &Checker, dead: &[String], fetched: bool) -> Result<()> {
     let trees = Worktree::all(git)?;
     let mut plan = Plan::new(git, checker, &trees)?;
     let mut unfinished = Vec::new();
@@ -101,7 +103,10 @@ pub fn repository(git: &Git, checker: &Checker, dead: &[String]) -> Result<()> {
         only_here.push("every commit: this repository has no remote".to_string());
     }
     let local = names(git, "refs/heads", 2)?;
+    let mut stale = Vec::new();
+    let mut updates = Vec::new();
     for name in &local {
+        let upstream = Upstream::of(git, name)?;
         // Without a remote, the warning above already says it for all.
         let unpushed = if has_remote {
             not_pushed(git, name)?
@@ -112,42 +117,59 @@ pub fn repository(git: &Git, checker: &Checker, dead: &[String]) -> Result<()> {
             if unpushed > 0 {
                 only_here.push(format!("{name}: {} not pushed", count(unpushed, "commit")));
             }
-            continue;
-        }
-        match checker.local(name)? {
-            Verdict::Unmerged(note) => {
-                let commits = count(checker.unmerged(name)?.lines().count(), "commit");
-                let reference = format!("refs/heads/{name}");
-                let age = git.run(&["log", "-1", "--format=%cr", &reference])?;
-                let mut notes = Vec::from_iter(note);
-                if checker.remote_is_gone(name)? {
-                    notes.push(GONE.to_string());
-                    let range = format!("{}..{name}", checker.base.reference);
-                    look.push(format!("git log {}", quote(&range)));
+        } else {
+            match checker.local(name)? {
+                Verdict::Unmerged(note) => {
+                    let commits = count(checker.unmerged(name)?.lines().count(), "commit");
+                    let reference = format!("refs/heads/{name}");
+                    let age = git.run(&["log", "-1", "--format=%cr", &reference])?;
+                    let mut notes = Vec::from_iter(note);
+                    if upstream.as_ref().is_some_and(|upstream| upstream.gone) {
+                        notes.push(GONE.to_string());
+                        let range = format!("{}..{name}", checker.base.reference);
+                        look.push(git_command(&["log", &range]));
+                    }
+                    let note = if notes.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", notes.join("; "))
+                    };
+                    let last = format!("last commit {age}{note}");
+                    if unpushed > 0 {
+                        only_here.push(format!(
+                            "{name}: {commits} not merged, {unpushed} not pushed, {last}"
+                        ));
+                    } else {
+                        keep.push(format!("{name}: {commits} not merged, {last}"));
+                    }
                 }
-                let note = if notes.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({})", notes.join("; "))
-                };
-                if unpushed > 0 {
-                    only_here.push(format!(
-                        "{name}: {commits} not merged, {unpushed} not pushed, last commit {age}{note}"
-                    ));
-                } else {
-                    keep.push(format!(
-                        "{name}: {commits} not merged, last commit {age}{note}"
-                    ));
-                }
+                Verdict::Merged(how) => match plan.blocker(name) {
+                    Some(reason) => keep.push(format!("{name}: merged, but {reason}")),
+                    None => {
+                        safe.push(format!("{name} ({how})"));
+                        plan.delete_branch(name)?;
+                        continue;
+                    }
+                },
             }
-            Verdict::Merged(how) => match plan.blocker(name) {
-                Some(reason) => keep.push(format!("{name}: merged, but {reason}")),
-                None => {
-                    safe.push(format!("{name} ({how})"));
-                    plan.delete_branch(name)?;
-                }
-            },
         }
+        let Some(upstream) = upstream.filter(|upstream| upstream.behind > 0) else {
+            continue;
+        };
+        let behind = count(upstream.behind, "commit");
+        let remote = &upstream.name;
+        if upstream.ahead > 0 {
+            let ahead = count(upstream.ahead, "commit");
+            stale.push(format!(
+                "{name}: {ahead} ahead of {remote}, and {behind} behind it"
+            ));
+        } else {
+            stale.push(format!("{name}: {behind} behind {remote}"));
+            updates.extend(update(plan.tree_of(name), name, remote));
+        }
+    }
+    if !fetched && !stale.is_empty() {
+        stale.push("No fetch was done, so these numbers can be out of date.".to_string());
     }
 
     for name in names(git, "refs/remotes/origin", 3)? {
@@ -192,15 +214,32 @@ pub fn repository(git: &Git, checker: &Checker, dead: &[String]) -> Result<()> {
     section("⚠️  Cannot reach these remotes:", &dead);
     keep.append(&mut plan.kept);
     section("Keep:", &keep);
+    section("Not up to date with the remote:", &stale);
     section("Look at these commits first:", &look);
     section("✅ Safe to delete:", &safe);
     section(IGNORED, &plan.ignored);
+    // Before the cleanup: it can check out a branch, and then `fetch` stops.
+    section("To update:", &updates);
     let commands = plan.commands();
     if commands.is_empty() {
         println!("Nothing to clean up.");
     }
     section("To clean up:", &commands);
     Ok(())
+}
+
+/// The command that moves a branch forward to its remote branch. Git refuses
+/// it if that loses a commit.
+fn update(tree: Option<&Worktree>, branch: &str, remote: &str) -> Option<String> {
+    let Some(tree) = tree else {
+        return Some(git_command(&["fetch", ".", &format!("{remote}:{branch}")]));
+    };
+    // In an unfinished operation, a merge can move a different commit.
+    if tree.missing || tree.operation.is_some() {
+        return None;
+    }
+    let path = tree.path.to_string_lossy();
+    Some(git_command(&["-C", &path, "merge", "--ff-only", remote]))
 }
 
 /// The remotes that do not answer. Origin is not here: we fetch from it.
