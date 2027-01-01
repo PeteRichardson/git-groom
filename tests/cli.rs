@@ -408,6 +408,19 @@ fn a_pr_from_a_fork_counts_only_if_we_have_its_commits() {
 }
 
 #[test]
+fn an_unmerged_branch_says_if_its_remote_branch_is_gone() {
+    let repo = Repo::new();
+    repo.branch("topic");
+    repo.git("push -qu origin topic");
+    repo.groom("topic").lacks("gone");
+    repo.git_in(&repo.root.join("origin.git"), "branch -D topic");
+    let answer = repo.groom("topic");
+    assert_eq!(answer.status, 1);
+    answer.has("Note: its remote branch is gone.");
+    answer.has("  one\n").has("  two\n").lacks("branch -D");
+}
+
+#[test]
 fn into_compares_with_another_branch_and_still_protects_main() {
     let repo = Repo::new();
     repo.branch("goal");
@@ -482,6 +495,42 @@ fn work_that_is_only_here_is_first() {
         keep.contains("pushed: 2 commits not merged, last"),
         "{keep}"
     );
+}
+
+#[test]
+fn a_branch_whose_remote_branch_is_gone_gets_a_look_first() {
+    let look = "Look at these commits first:";
+    let repo = Repo::new();
+    repo.branch("new");
+    repo.branch("topic");
+    repo.git("push -qu origin topic");
+    let head = repo.git("rev-parse topic");
+    repo.groom("-a").lacks("remote branch is gone").lacks(look);
+
+    repo.git_in(&repo.root.join("origin.git"), "branch -D topic");
+    repo.prs(&[("CLOSED", "topic", &head, 7, "main")]);
+    let answer = repo.groom("-a");
+    let here = answer.section("Only on this computer:");
+    assert_eq!(here.len(), 2);
+    assert!(!here[0].contains("gone"), "{here:?}");
+    assert!(
+        here[1].ends_with(" (PR #7 was closed, not merged; its remote branch is gone)"),
+        "{here:?}"
+    );
+    assert_eq!(answer.section(look), ["git log origin/main..topic"]);
+    answer.lacks("Safe to delete").has("Nothing to clean up.");
+
+    // The commits are also on a different remote branch.
+    repo.git("push -q origin topic:copy");
+    let answer = repo.groom("-a");
+    answer.has("Keep:\n  topic: 2 commits not merged, last commit ");
+    answer.has("its remote branch is gone");
+    assert_eq!(answer.section(look), ["git log origin/main..topic"]);
+
+    // A merged branch needs no look.
+    repo.rebase_merge("topic");
+    let answer = repo.groom("-a");
+    answer.has("git branch -D topic").lacks(look);
 }
 
 #[test]

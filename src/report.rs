@@ -7,10 +7,11 @@ use crate::git::{Git, Result};
 use crate::merge::{Checker, Verdict};
 use crate::plan::{Plan, has_lost_commits};
 use crate::stash::Stash;
-use crate::text::count;
+use crate::text::{count, quote};
 use crate::worktree::Worktree;
 
 const IGNORED: &str = "⚠️  These commands also delete ignored files:";
+const GONE: &str = "its remote branch is gone";
 
 /// Report on one branch. True if it is safe to delete.
 pub fn branch(git: &Git, checker: &Checker, name: &str) -> Result<bool> {
@@ -32,6 +33,9 @@ pub fn branch(git: &Git, checker: &Checker, name: &str) -> Result<bool> {
             }
             if let Some(note) = note {
                 println!("   Note: {note}.");
+            }
+            if checker.remote_is_gone(name)? {
+                println!("   Note: {GONE}.");
             }
             return Ok(false);
         }
@@ -58,6 +62,7 @@ pub fn repository(git: &Git, checker: &Checker, dead: &[String]) -> Result<()> {
     let mut only_here = Vec::new();
     let mut safe = Vec::new();
     let mut keep = Vec::new();
+    let mut look = Vec::new();
 
     for tree in &trees {
         let path = tree.path.display();
@@ -114,7 +119,17 @@ pub fn repository(git: &Git, checker: &Checker, dead: &[String]) -> Result<()> {
                 let commits = count(checker.unmerged(name)?.lines().count(), "commit");
                 let reference = format!("refs/heads/{name}");
                 let age = git.run(&["log", "-1", "--format=%cr", &reference])?;
-                let note = note.map(|note| format!(" ({note})")).unwrap_or_default();
+                let mut notes = Vec::from_iter(note);
+                if checker.remote_is_gone(name)? {
+                    notes.push(GONE.to_string());
+                    let range = format!("{}..{name}", checker.base.reference);
+                    look.push(format!("git log {}", quote(&range)));
+                }
+                let note = if notes.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", notes.join("; "))
+                };
                 if unpushed > 0 {
                     only_here.push(format!(
                         "{name}: {commits} not merged, {unpushed} not pushed, last commit {age}{note}"
@@ -177,6 +192,7 @@ pub fn repository(git: &Git, checker: &Checker, dead: &[String]) -> Result<()> {
     section("⚠️  Cannot reach these remotes:", &dead);
     keep.append(&mut plan.kept);
     section("Keep:", &keep);
+    section("Look at these commits first:", &look);
     section("✅ Safe to delete:", &safe);
     section(IGNORED, &plan.ignored);
     let commands = plan.commands();

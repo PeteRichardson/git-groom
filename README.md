@@ -126,6 +126,11 @@ and the exit status does not change.
 If a branch is not merged, the report shows if its PR is open, was closed without
 a merge, or was merged into a different branch.
 
+It also shows if the remote branch is gone. This is usual after a PR closes, but
+the commits can be only on your computer. Thus the tool does not offer to delete
+the local branch for this reason. With `-a`, it gives a `git log` command that
+shows the commits.
+
 ## When a stash is safe
 
 Its changed files are the same on the base branch, or its diff is a commit
