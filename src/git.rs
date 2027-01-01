@@ -51,7 +51,9 @@ impl Git {
 
     /// Update what we know about origin. Errors from git go to the terminal.
     pub fn fetch_origin(&self) -> bool {
-        self.command(&["fetch", "--quiet", "--prune", "origin"])
+        // With the config `fetch.pruneTags`, a prune deletes tags that are
+        // only here. The option wins over it.
+        self.command(&["fetch", "--quiet", "--prune", "--no-prune-tags", "origin"])
             .status()
             .is_ok_and(|status| status.success())
     }

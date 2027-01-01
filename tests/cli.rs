@@ -648,6 +648,102 @@ fn old_numbers_have_a_warning() {
 }
 
 #[test]
+fn a_tag_that_is_not_on_origin_gets_both_choices() {
+    let repo = Repo::new();
+    repo.git("tag shared");
+    repo.git("push -q origin shared");
+    repo.groom("-a").lacks("tag");
+    repo.git("tag -a -m words release");
+    repo.branch("topic");
+    repo.git("tag trial topic");
+    repo.git("branch -qD topic");
+
+    let answer = repo.groom("-a");
+    let mut lines = answer.section("Only on this computer:");
+    lines.sort();
+    assert_eq!(
+        lines,
+        [
+            "tag release: not on origin",
+            "tag trial: not on origin, 2 commits not pushed"
+        ]
+    );
+    let mut push = answer.section("To push these tags:");
+    push.sort();
+    assert_eq!(
+        push,
+        [
+            "git push origin refs/tags/release",
+            "git push origin refs/tags/trial"
+        ]
+    );
+    let mut delete = answer.section("Or, to delete these tags:");
+    delete.sort();
+    assert_eq!(delete, ["git tag -d release", "git tag -d trial"]);
+    answer.has("Nothing to clean up.");
+
+    repo.groom("-a --no-fetch").lacks("tag ");
+    repo.run(&repo.work(), &push);
+    repo.groom("-a").lacks("tag ");
+}
+
+#[test]
+fn a_tag_that_is_different_on_origin_gets_no_command() {
+    let repo = Repo::new();
+    repo.git("tag v1");
+    repo.git("push -q origin v1");
+    let there = repo.git("rev-parse --short v1");
+    repo.commit("base", "newer");
+    repo.git("push -q");
+    repo.git("tag -f v1");
+    let here = repo.git("rev-parse --short v1");
+    let answer = repo.groom("-a");
+    assert_eq!(
+        answer.section("Different on origin:"),
+        [format!("tag v1: {here} here, {there} on origin")]
+    );
+    answer.lacks("git push").lacks("git tag");
+}
+
+#[test]
+fn many_tags_get_a_count_and_the_newest_names() {
+    let repo = Repo::new();
+    // The oldest name in the alphabet is the newest tag.
+    for (year, tag) in (2001..).zip(["g", "f", "e", "d", "c", "b", "a"]) {
+        let out = repo
+            .command("git", &repo.work())
+            .args(["tag", "-a", "-m", "words", tag])
+            .env("GIT_COMMITTER_DATE", format!("{year}-01-01T00:00:00Z"))
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+    }
+    let answer = repo.groom("-a");
+    assert_eq!(
+        answer.section("Only on this computer:"),
+        [
+            "tag a: not on origin",
+            "tag b: not on origin",
+            "tag c: not on origin",
+            "tag d: not on origin",
+            "tag e: not on origin",
+            "and 2 more tags"
+        ]
+    );
+    assert_eq!(answer.section("To push these tags:").len(), 5);
+    assert_eq!(answer.section("Or, to delete these tags:").len(), 5);
+}
+
+#[test]
+fn the_fetch_keeps_tags_that_are_only_here() {
+    let repo = Repo::new();
+    repo.git("config fetch.pruneTags true");
+    repo.git("tag mine");
+    repo.groom("-a").has("tag mine: not on origin");
+    repo.git("rev-parse refs/tags/mine");
+}
+
+#[test]
 fn a_repository_without_a_remote_has_a_warning() {
     let repo = Repo::new();
     repo.git("remote remove origin");
