@@ -27,7 +27,9 @@ pub fn branch(git: &Git, checker: &Checker, name: &str) -> Result<bool> {
         return Err(format!("no local branch {name}"));
     }
     if checker.base.protects(name) {
-        println!("{name} is a branch that others merge into. Use -a to check the others.");
+        println!(
+            "{name} is a branch that others merge into. Use `git groom` without a branch name to check the others."
+        );
         return Ok(false);
     }
     let base = &checker.base.reference;
@@ -200,14 +202,15 @@ pub fn repository(git: &Git, checker: &Checker, dead: &[String], fetched: bool) 
             "stash {}: {}, {}{gone}",
             stash.index, stash.subject, stash.age
         );
-        if stash.merged {
-            safe.push(format!(
-                "{line} (its changes are on {})",
-                checker.base.reference
-            ));
-            plan.drop_stash(stash.index);
-        } else {
+        let base = &checker.base.reference;
+        if !stash.merged {
             only_here.push(line);
+        } else if plan.drop_stash(stash.index) {
+            safe.push(format!("{line} (its changes are on {base})"));
+        } else {
+            keep.push(format!(
+                "{line}: its changes are on {base}, but git needs a worktree to drop it"
+            ));
         }
     }
 
@@ -325,6 +328,9 @@ fn names(git: &Git, prefix: &str, strip: usize) -> Result<Vec<String>> {
 
 /// The files of this worktree that git tracks, but a `.gitignore` matches.
 fn tracked_but_ignored(git: &Git) -> Result<Vec<String>> {
+    if !git.in_work_tree() {
+        return Ok(Vec::new());
+    }
     let text = git.run(&[
         "ls-files",
         "-z",

@@ -838,6 +838,61 @@ fn a_file_in_a_merge_conflict_shows_one_time() {
     assert_eq!(answer.section(UNTRACK), ["git rm --cached -- debug.log"]);
 }
 
+/// A bare clone with a worktree, and one stash there. The stash adds `new`.
+fn bare_with_a_stash(repo: &Repo) -> (PathBuf, PathBuf) {
+    let (bare, tree) = (repo.root.join("bare.git"), repo.root.join("tree"));
+    repo.git_in(&repo.root, "clone -q --bare origin.git bare.git");
+    repo.git_in(&bare, "worktree add -q ../tree -b topic");
+    fs::write(tree.join("new"), "new").unwrap();
+    repo.git_in(&tree, "add new");
+    repo.git_in(&tree, "stash push -q -m later");
+    (bare, tree)
+}
+
+#[test]
+fn a_bare_repository_has_a_report_with_its_stashes() {
+    let repo = Repo::new();
+    let (bare, _) = bare_with_a_stash(&repo);
+    let answer = repo.groom_in(&bare, "");
+    assert_eq!(answer.status, 0, "{}", answer.errors);
+    answer.has("  stash 0: On topic: later");
+    repo.clean_up(&bare, &answer);
+    assert_eq!(repo.git_in(&bare, "branch --list topic"), "");
+}
+
+#[test]
+fn git_cannot_drop_a_stash_in_a_bare_repository() {
+    let repo = Repo::new();
+    let (bare, tree) = bare_with_a_stash(&repo);
+    repo.git_in(&tree, "switch -q main");
+    fs::write(tree.join("new"), "new").unwrap();
+    repo.git_in(&tree, "add new");
+    repo.git_in(&tree, "commit -qm new");
+    let drop = "git stash drop 0";
+    repo.groom_in(&bare, "").has("needs a worktree").lacks(drop);
+    repo.groom_in(&tree, "").has(drop);
+
+    // The cleanup removes this worktree, and continues in the bare folder.
+    repo.git_in(&tree, "switch -q --detach");
+    let answer = repo.groom_in(&tree, "");
+    answer.has("needs a worktree").lacks(drop);
+    repo.clean_up(&tree, &answer);
+}
+
+#[test]
+fn the_git_folder_has_a_report() {
+    let repo = Repo::new();
+    let answer = repo.groom_in(&repo.work().join(".git"), "");
+    assert_eq!(answer.status, 0, "{}", answer.errors);
+}
+
+#[test]
+fn the_base_branch_gives_a_hint_for_the_full_report() {
+    let answer = Repo::new().groom("main");
+    assert_eq!(answer.status, 1);
+    answer.has("Use `git groom` without a branch name to check the others.");
+}
+
 #[test]
 fn a_repository_without_a_remote_has_a_warning() {
     let repo = Repo::new();

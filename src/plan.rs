@@ -85,8 +85,15 @@ impl<'a> Plan<'a> {
         true
     }
 
-    pub fn drop_stash(&mut self, index: usize) {
+    /// Drop a stash. False if the command would run in a bare repository,
+    /// where git refuses it.
+    pub fn drop_stash(&mut self, index: usize) -> bool {
+        let ends_in_bare = self.go_to_main && self.trees[0].head.is_empty();
+        if ends_in_bare || !self.git.in_work_tree() {
+            return false;
+        }
         self.add(&["stash", "drop", &index.to_string()]);
+        true
     }
 
     /// Remove a worktree, or switch the main one to the base branch.

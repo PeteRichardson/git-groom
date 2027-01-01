@@ -49,6 +49,13 @@ impl Git {
         self.run(args).is_ok()
     }
 
+    /// Whether we are in a folder with checked-out files. A bare repository has
+    /// none, and some git commands stop there.
+    pub fn in_work_tree(&self) -> bool {
+        self.run(&["rev-parse", "--is-inside-work-tree"])
+            .is_ok_and(|answer| answer == "true")
+    }
+
     /// Update what we know about origin. Errors from git go to the terminal.
     pub fn fetch_origin(&self) -> bool {
         // With the config `fetch.pruneTags`, a prune deletes tags that are

@@ -194,6 +194,8 @@ not your personal ignore rules.
   branches in your repository. Use `--no-fetch` to prevent this.
 - To compare squash merges and stashes, it writes loose commits that are on no
   branch. Git removes them later.
+- In a bare repository, it does not look for tracked files that `.gitignore`
+  matches, and gives no command to drop a stash. Run it in a worktree for these.
 - It fetches only from `origin`. If a branch tracks a different remote, the
   numbers are from the last fetch of that remote.
 - With `--no-fetch`, it still asks `gh` for PRs, but does not compare tags.

@@ -14,8 +14,19 @@ pub struct Stash {
 
 impl Stash {
     pub fn all(git: &Git, base: &str) -> Result<Vec<Stash>> {
+        if !git.ok(&["show-ref", "--quiet", "--verify", "refs/stash"]) {
+            return Ok(Vec::new());
+        }
+        // `git stash list` does the same, but stops in a bare repository.
         // `%gd` is not the position if `log.date` is set, so count.
-        let list = git.run(&["stash", "list", "--format=%H%x09%cr%x09%gs"])?;
+        let list = git.run(&[
+            "log",
+            "--walk-reflogs",
+            "--no-patch",
+            "--format=%H%x09%cr%x09%gs",
+            "refs/stash",
+            "--",
+        ])?;
         let stashes = list.lines().enumerate().filter_map(|(index, line)| {
             let mut fields = line.splitn(3, '\t');
             let commit = fields.next()?;
@@ -83,8 +94,6 @@ fn same_on_base(git: &Git, commit: &str, base: &str, paths: &str) -> Result<bool
     if paths.is_empty() {
         return Ok(true);
     }
-    // The paths start at the top folder, but git reads them from this one.
-    let top = git.run(&["rev-parse", "--show-toplevel"])?;
     let mut args = vec![
         "--literal-pathspecs",
         "diff",
@@ -94,5 +103,13 @@ fn same_on_base(git: &Git, commit: &str, base: &str, paths: &str) -> Result<bool
         "--",
     ];
     args.extend(paths);
-    Ok(Git::at(top.as_ref()).run(&args)?.is_empty())
+    // The paths start at the top folder, but git reads them from this one. A
+    // bare repository has no top folder, and there git reads them correctly.
+    let different = if git.in_work_tree() {
+        let top = git.run(&["rev-parse", "--show-toplevel"])?;
+        Git::at(top.as_ref()).run(&args)?
+    } else {
+        git.run(&args)?
+    };
+    Ok(different.is_empty())
 }
