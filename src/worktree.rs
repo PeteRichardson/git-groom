@@ -4,10 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::git::{Git, Result};
-use crate::text::count;
-
-/// How many ignored files we name for each worktree.
-const MAX_IGNORED: usize = 5;
+use crate::text::{count, cut};
 
 /// A git operation that somebody started and did not finish.
 pub struct Operation {
@@ -95,8 +92,7 @@ impl Worktree {
         // Folders are usually build output, so a cut list shows the files first.
         let (folders, mut names): (Vec<_>, Vec<_>) = names.partition(|name| name.ends_with('/'));
         names.extend(folders);
-        let hidden = names.len().saturating_sub(MAX_IGNORED);
-        names.truncate(MAX_IGNORED);
+        let hidden = cut(&mut names);
         let mut text = names.join(", ");
         if hidden > 0 {
             text += &format!(", and {hidden} more");

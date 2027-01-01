@@ -5,6 +5,7 @@ mod merge;
 mod plan;
 mod report;
 mod stash;
+mod tags;
 mod text;
 mod upstream;
 mod worktree;

@@ -4,7 +4,8 @@
 
 `git groom` tells you in words whether a branch is safe to delete. With `-a`, it
 reports on the full repository: branches, worktrees, stashes, unfinished
-operations, work that is not pushed or not pulled, and remotes that do not answer.
+operations, tags, work that is not pushed or not pulled, and remotes that do not
+answer.
 `git branch --merged` finds only branches whose commits are on the base branch.
 `git groom` also finds rebase merges, squash merges, and pull requests that
 GitHub merged. It prints the commands for the cleanup, but never runs them: the
@@ -21,6 +22,7 @@ last decision stays with you.
 - [When a branch is merged](#when-a-branch-is-merged)
 - [When a branch is not up to date](#when-a-branch-is-not-up-to-date)
 - [When a stash is safe](#when-a-stash-is-safe)
+- [When a tag is not on origin](#when-a-tag-is-not-on-origin)
 - [Limits](#limits)
 - [Development](#development)
 - [License](#license)
@@ -152,6 +154,20 @@ Its changed files are the same on the base branch, or its diff is a commit
 there. New files in the stash must also be there. If the staged version was
 different, the stash stays.
 
+## When a tag is not on origin
+
+`git push` does not push tags. With `-a`, the report compares the tags here with
+the tags on `origin`:
+
+- **Not on origin:** the report gives the commands to push the tags, and the
+  commands to delete them. Select one for each tag. If no remote branch has the
+  commits of a tag, the report says how many. If you delete that tag, you can lose
+  these commits.
+- **Different on origin:** the report shows the two object IDs, and gives no
+  command. Somebody moved the tag, and only you can know which one is correct.
+
+The report names a maximum of five tags of each type, the newest first.
+
 ## Limits
 
 - `git worktree remove` also deletes ignored files, for example `.env`. The
@@ -163,7 +179,7 @@ different, the stash stays.
   branch. Git removes them later.
 - It fetches only from `origin`. If a branch tracks a different remote, the
   numbers are from the last fetch of that remote.
-- With `--no-fetch`, it still asks `gh` for PRs.
+- With `--no-fetch`, it still asks `gh` for PRs, but does not compare tags.
 - It looks for merged remote branches only on `origin`. For the other remotes, it
   only tests that they answer in 10 seconds.
 - It reads a maximum of 1000 open PRs and 1000 closed PRs from `gh`. Merged PRs

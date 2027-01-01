@@ -7,7 +7,8 @@ use crate::git::{Git, Result};
 use crate::merge::{Checker, Verdict};
 use crate::plan::{Plan, has_lost_commits};
 use crate::stash::Stash;
-use crate::text::{count, git_command};
+use crate::tags::Tags;
+use crate::text::{count, cut, git_command};
 use crate::upstream::Upstream;
 use crate::worktree::Worktree;
 
@@ -109,7 +110,7 @@ pub fn repository(git: &Git, checker: &Checker, dead: &[String], fetched: bool) 
         let upstream = Upstream::of(git, name)?;
         // Without a remote, the warning above already says it for all.
         let unpushed = if has_remote {
-            not_pushed(git, name)?
+            not_pushed(git, &format!("refs/heads/{name}"))?
         } else {
             0
         };
@@ -205,6 +206,28 @@ pub fn repository(git: &Git, checker: &Checker, dead: &[String], fetched: bool) 
         }
     }
 
+    let mut tags = if fetched {
+        Tags::compare(git)?
+    } else {
+        Tags::default()
+    };
+    let mut push_tags = Vec::new();
+    let mut delete_tags = Vec::new();
+    let hidden = cut(&mut tags.only_here);
+    for tag in &tags.only_here {
+        let reference = format!("refs/tags/{tag}");
+        let unpushed = match not_pushed(git, &reference)? {
+            0 => String::new(),
+            number => format!(", {} not pushed", count(number, "commit")),
+        };
+        only_here.push(format!("tag {tag}: not on origin{unpushed}"));
+        push_tags.push(git_command(&["push", "origin", &reference]));
+        delete_tags.push(git_command(&["tag", "-d", tag]));
+    }
+    only_here.extend(more_tags(hidden));
+    let hidden = cut(&mut tags.different);
+    tags.different.extend(more_tags(hidden));
+
     let dead: Vec<String> = dead
         .iter()
         .map(|name| format!("{name}: the network, your access, or a repository that is gone"))
@@ -215,9 +238,12 @@ pub fn repository(git: &Git, checker: &Checker, dead: &[String], fetched: bool) 
     keep.append(&mut plan.kept);
     section("Keep:", &keep);
     section("Not up to date with the remote:", &stale);
+    section("Different on origin:", &tags.different);
     section("Look at these commits first:", &look);
     section("✅ Safe to delete:", &safe);
     section(IGNORED, &plan.ignored);
+    section("To push these tags:", &push_tags);
+    section("Or, to delete these tags:", &delete_tags);
     // Before the cleanup: it can check out a branch, and then `fetch` stops.
     section("To update:", &updates);
     let commands = plan.commands();
@@ -226,6 +252,11 @@ pub fn repository(git: &Git, checker: &Checker, dead: &[String], fetched: bool) 
     }
     section("To clean up:", &commands);
     Ok(())
+}
+
+/// The last line of a list of tags that we cut.
+fn more_tags(hidden: usize) -> Option<String> {
+    (hidden > 0).then(|| format!("and {}", count(hidden, "more tag")))
 }
 
 /// The command that moves a branch forward to its remote branch. Git refuses
@@ -267,10 +298,9 @@ fn names(git: &Git, prefix: &str, strip: usize) -> Result<Vec<String>> {
     Ok(text.lines().map(String::from).collect())
 }
 
-/// The number of commits of a branch that are on no remote.
-fn not_pushed(git: &Git, branch: &str) -> Result<usize> {
-    let reference = format!("refs/heads/{branch}");
-    let number = git.run(&["rev-list", "--count", &reference, "--not", "--remotes"])?;
+/// The number of commits of a branch or tag that are on no remote branch.
+fn not_pushed(git: &Git, reference: &str) -> Result<usize> {
+    let number = git.run(&["rev-list", "--count", reference, "--not", "--remotes"])?;
     number
         .parse()
         .map_err(|_| format!("git rev-list: {number}"))
